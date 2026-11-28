@@ -88,8 +88,8 @@ function headers(extra = {}) {
 }
 
 function looksLikeStaleTunnel(res) {
-  if (res.status === 502 || res.status === 503 || res.status === 504) return true;
-  // закрытый туннель localhost.run возвращает 404 с HTML/текстом, а не JSON нашего FastAPI
+  if (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 530) return true;
+  // закрытый туннель возвращает HTML/текстовую заглушку, а не JSON нашего FastAPI
   if (res.status === 404 && !(res.headers.get("content-type") || "").includes("application/json")) return true;
   return false;
 }
@@ -192,8 +192,9 @@ export async function stream(path, body, onEvent, signal) {
 }
 
 export async function streamGet(path, onEvent, signal) {
+  // POST вместо GET, чтобы Cloudflare/прокси не буферизовали SSE при переподключении к генерации
   const res = await fetchWithRetry(path, {
-    method: "GET",
+    method: "POST",
     headers: headers(),
     signal,
   });
