@@ -619,6 +619,16 @@
               <button class="btn" id="btn-llm-stop"><span data-icon="power" data-size="16"></span>Выгрузить</button>
               <button class="btn ghost" id="btn-llm-refresh"><span data-icon="refresh" data-size="16"></span>Обновить</button>
             </div>
+            <div class="llm-bench" id="llm-bench">
+              <div class="llm-bench-info">
+                <div class="llm-bench-main">
+                  <span class="llm-bench-val" id="llm-bench-tps">—</span>
+                  <span class="llm-bench-unit">ток/с</span>
+                </div>
+                <span class="hint" id="llm-bench-meta">Тестовый запрос без сохранения чата</span>
+              </div>
+              <button class="btn small" type="button" id="btn-llm-bench"><span data-icon="gauge" data-size="15"></span>Замерить</button>
+            </div>
             <details class="more"><summary>Команда запуска и лог</summary>
               <div class="more-body">
                 <pre class="log" id="llm-cmd"></pre>

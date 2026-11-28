@@ -1181,6 +1181,15 @@ dialog.sheet.settings-sheet { width: min(760px, calc(100% - 32px)); }
 /* ================= админка ================= */
 .admin-page { --page-w: 780px; }
 .admin-page > .card { display: grid; gap: 14px; }
+.llm-bench {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; border-radius: var(--r-m); background: var(--surface-2); border: 1px solid var(--border);
+}
+.llm-bench-info { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
+.llm-bench-main { display: flex; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums; }
+.llm-bench-val { font-size: 22px; font-weight: 650; line-height: 1.15; letter-spacing: -.02em; color: var(--text); }
+.llm-bench-unit { font-size: 13px; font-weight: 500; color: var(--muted); }
+.llm-bench.is-busy .llm-bench-val { animation: soft-shimmer 1.2s ease-in-out infinite; }
 .log { margin: 0; padding: 12px 14px; max-height: 260px; overflow: auto; border-radius: var(--r-m); background: var(--code-bg); color: oklch(0.85 0.008 160); font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .users { display: grid; gap: 12px; }
 .user-card { display: grid; gap: 12px; padding: 16px; border-radius: var(--r-m); background: var(--surface-2); border: 1px solid var(--border); }
@@ -1531,6 +1540,8 @@ dialog.sheet form { display: flex; flex-direction: column; max-height: inherit; 
   .admin-page .card-head > .btn { width: 100%; }
   .admin-page .btn-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .admin-page .btn-row > :first-child { grid-column: 1 / -1; }
+  .llm-bench { padding: 12px; gap: 10px; }
+  .llm-bench > .btn { width: 100%; height: 40px; }
   .user-card { padding: 14px; gap: 10px; }
   .user-usage-bar { flex-direction: column; gap: 3px; }
   .user-quick-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

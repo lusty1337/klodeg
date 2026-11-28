@@ -9,6 +9,8 @@ let adminTimer = 0;
 let inspTimer = 0;
 let adminBusy = false;
 let inspBusy = false;
+let benchBusy = false;
+let llmReady = false;
 let lastUsersKey = "";
 let userRefs = new Map();
 let inspUser = null;
@@ -35,6 +37,7 @@ export function initAdmin(opts) {
   $("#lock-toggle").addEventListener("change", toggleLock);
   $("#btn-add-user").addEventListener("click", addUser);
   $("#btn-llm-refresh").addEventListener("click", loadLlm);
+  $("#btn-llm-bench")?.addEventListener("click", runLlmBench);
   $("#btn-llm-start").addEventListener("click", async () => {
     $("#btn-llm-start").disabled = true;
     try {
@@ -192,9 +195,44 @@ async function loadLlm() {
     $("#llm-log").textContent = d.log || "Лог пуст: модель ещё не запускалась.";
     $("#btn-llm-start").disabled = !d.managed || d.state !== "offline" || Boolean(d.problem);
     $("#btn-llm-stop").disabled = !d.managed || d.state === "offline";
+    llmReady = d.state === "ready" && !d.paused;
+    const benchBtn = $("#btn-llm-bench");
+    if (benchBtn) benchBtn.disabled = benchBusy || !llmReady;
     return d.state;
   } catch (e) {
     toast(e.message, true);
+  }
+}
+
+async function runLlmBench() {
+  if (benchBusy) return;
+  const box = $("#llm-bench");
+  const btn = $("#btn-llm-bench");
+  const valEl = $("#llm-bench-tps");
+  const metaEl = $("#llm-bench-meta");
+  benchBusy = true;
+  box?.classList.add("is-busy");
+  if (btn) btn.disabled = true;
+  const prevVal = valEl.textContent;
+  valEl.textContent = "…";
+  metaEl.textContent = "Идёт тестовая генерация…";
+  try {
+    const r = await api("/api/admin/llm/bench", { method: "POST" });
+    valEl.textContent = Number(r.gen_tps || 0).toFixed(1);
+    const parts = [
+      `1-й токен ${(r.ttft_ms / 1000).toFixed(2)} с`,
+      `${r.tokens} ток за ${(r.total_ms / 1000).toFixed(1)} с`,
+    ];
+    if (r.prompt_tps) parts.push(`промпт ${r.prompt_tps} ток/с`);
+    metaEl.textContent = parts.join(" · ");
+  } catch (e) {
+    valEl.textContent = prevVal;
+    metaEl.textContent = e.message || "Не удалось замерить скорость";
+    toast(e.message, true);
+  } finally {
+    benchBusy = false;
+    box?.classList.remove("is-busy");
+    if (btn) btn.disabled = !llmReady;
   }
 }
 
