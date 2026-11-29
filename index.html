@@ -50,7 +50,7 @@
       <button class="btn primary block" type="submit" id="auth-submit">Продолжить</button>
       <p id="auth-error" class="form-error" role="alert"></p>
       <div id="auth-offline" class="offline-box hidden">
-        <p class="hint">Сервер сейчас выключен или недоступен. Попробуйте чуть позже.</p>
+        <p class="hint">Сервер сейчас выключен или недоступен. Переподключаемся автоматически…</p>
         <button class="btn block" type="button" id="auth-retry">Проверить снова</button>
       </div>
       <p class="auth-legal only-claude">Продолжая, вы соглашаетесь с <button type="button" class="link-btn" id="auth-tos-link">Условиями использования</button> Anthropic.</p>
@@ -618,6 +618,10 @@
               <button class="btn" id="btn-llm-start"><span data-icon="play" data-size="16"></span>Запустить</button>
               <button class="btn" id="btn-llm-stop"><span data-icon="power" data-size="16"></span>Выгрузить</button>
               <button class="btn ghost" id="btn-llm-refresh"><span data-icon="refresh" data-size="16"></span>Обновить</button>
+            </div>
+            <div class="llm-profile-row">
+              <span class="llm-profile-label">Модель</span>
+              <div class="segmented" id="llm-profile" role="group" aria-label="Языковая модель"></div>
             </div>
             <div class="llm-bench" id="llm-bench">
               <div class="llm-bench-info">

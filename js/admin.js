@@ -11,6 +11,10 @@ let adminBusy = false;
 let inspBusy = false;
 let benchBusy = false;
 let llmReady = false;
+let llmState = "offline";
+let llmProfile = "";
+let llmProfiles = [];
+let profileBusy = false;
 let lastUsersKey = "";
 let userRefs = new Map();
 let inspUser = null;
@@ -196,11 +200,70 @@ async function loadLlm() {
     $("#btn-llm-start").disabled = !d.managed || d.state !== "offline" || Boolean(d.problem);
     $("#btn-llm-stop").disabled = !d.managed || d.state === "offline";
     llmReady = d.state === "ready" && !d.paused;
+    llmState = d.state;
+    renderLlmProfiles(d);
     const benchBtn = $("#btn-llm-bench");
     if (benchBtn) benchBtn.disabled = benchBusy || !llmReady;
     return d.state;
   } catch (e) {
     toast(e.message, true);
+  }
+}
+
+function renderLlmProfiles(d) {
+  const box = $("#llm-profile");
+  if (!box || !Array.isArray(d.profiles)) return;
+  llmProfiles = d.profiles;
+  llmProfile = d.profile;
+  const key = d.profiles.map((p) => p.id).join("|");
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.style.gridTemplateColumns = `repeat(${d.profiles.length}, minmax(0, 1fr))`;
+    box.replaceChildren(
+      ...d.profiles.map((p) =>
+        el("button", {
+          type: "button",
+          "data-id": p.id,
+          title: `${p.label}${p.size_gb ? ` · ${p.size_gb} ГБ` : ""}`,
+          text: p.short,
+          onclick: () => switchLlmProfile(p.id),
+        })
+      )
+    );
+  }
+  for (const b of box.children) {
+    b.setAttribute("aria-pressed", String(b.dataset.id === d.profile));
+    b.disabled = profileBusy || d.paused;
+  }
+}
+
+async function switchLlmProfile(id) {
+  if (profileBusy || id === llmProfile) return;
+  const prof = llmProfiles.find((p) => p.id === id);
+  const label = prof?.label || id;
+  if (llmState !== "offline") {
+    const ok = await ask({
+      title: `Переключить на ${label}?`,
+      text: "Текущая модель выгрузится, выбранная загрузится заново (около минуты).",
+      ok: "Переключить",
+    });
+    if (!ok) return;
+  }
+  profileBusy = true;
+  const box = $("#llm-profile");
+  if (box) for (const b of box.children) b.disabled = true;
+  try {
+    const r = await api("/api/admin/llm/profile", { method: "POST", body: { profile: id } });
+    toast(r.restarted ? `Загружается ${label}…` : `Выбрана ${label}`);
+    profileBusy = false;
+    await loadLlm();
+    if (r.restarted) pollLlm();
+    window.dispatchEvent(new CustomEvent("nh:refresh-status"));
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    profileBusy = false;
+    loadLlm();
   }
 }
 

@@ -1189,6 +1189,10 @@ dialog.sheet.settings-sheet { width: min(760px, calc(100% - 32px)); }
 .llm-bench-main { display: flex; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums; }
 .llm-bench-val { font-size: 22px; font-weight: 650; line-height: 1.15; letter-spacing: -.02em; color: var(--text); }
 .llm-bench-unit { font-size: 13px; font-weight: 500; color: var(--muted); }
+.llm-profile-row { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; }
+.llm-profile-label { font-size: 14px; font-weight: 500; color: var(--text-2); }
+.llm-profile-row .segmented { min-width: 190px; flex: 0 1 260px; }
+.llm-profile-row .segmented button:disabled { opacity: .55; cursor: default; }
 .llm-bench.is-busy .llm-bench-val { animation: soft-shimmer 1.2s ease-in-out infinite; }
 .log { margin: 0; padding: 12px 14px; max-height: 260px; overflow: auto; border-radius: var(--r-m); background: var(--code-bg); color: oklch(0.85 0.008 160); font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .users { display: grid; gap: 12px; }

@@ -993,17 +993,43 @@ initAgents();
 initYolo();
 initStems();
 
+// ответы заглушек туннеля (530 - туннель мёртв, 502-504, 404 от статического хостинга) - это "сервера нет", а не ошибка входа
+const OFFLINE_HTTP = new Set([404, 502, 503, 504, 530]);
+const BOOT_RETRY_MS = [4000, 6000, 10000, 15000, 25000];
+let bootRetryTimer = 0;
+let bootRetryStep = 0;
+
+function scheduleBootRetry() {
+  clearTimeout(bootRetryTimer);
+  const delay = BOOT_RETRY_MS[Math.min(bootRetryStep++, BOOT_RETRY_MS.length - 1)];
+  bootRetryTimer = setTimeout(retryBootNow, delay);
+}
+
+async function retryBootNow() {
+  clearTimeout(bootRetryTimer);
+  if ($("#auth-offline").classList.contains("hidden")) return;
+  // адрес туннеля мог смениться: берём свежий из Gist перед каждой попыткой
+  await resolveApiBase(true);
+  await boot();
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) retryBootNow();
+});
+
 async function boot() {
   try {
     await resolveApiBase();
     const s = await api("/api/status");
+    bootRetryStep = 0;
     if (s.needs_setup) return showAuth(true, false);
     if (!auth.token) return showAuth(false, false);
     await enterApp();
   } catch (e) {
-    const isNetwork = !e.status;
-    showAuth(false, isNetwork);
-    if (!isNetwork) $("#auth-error").textContent = e.message;
+    const offline = !e.status || OFFLINE_HTTP.has(e.status);
+    showAuth(false, offline);
+    if (offline) scheduleBootRetry();
+    else $("#auth-error").textContent = e.message;
   }
 }
 
