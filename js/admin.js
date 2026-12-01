@@ -582,6 +582,7 @@ function renderUsers(users, openSet = null) {
           el(
             "div",
             { class: "user-perms" },
+            permSwitch(u, "think", "Размышления"),
             permSwitch(u, "image", "Картинки"),
             permSwitch(u, "voice", "Звонок"),
             permSwitch(u, "yolo", "Зрение"),

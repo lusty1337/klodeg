@@ -188,13 +188,40 @@ export async function upload(file, path = "/api/upload") {
 }
 
 const blobCache = new Map();
-export async function fileUrl(id) {
-  if (blobCache.has(id)) return blobCache.get(id);
-  const res = await fetchWithRetry(`/api/files/${id}`, { headers: headers() });
-  if (!res.ok) throw new ApiError(res.status, "Файл недоступен");
-  const url = URL.createObjectURL(await res.blob());
-  blobCache.set(id, url);
-  return url;
+const blobPending = new Map();
+export async function fileUrl(id, query = "") {
+  const key = query ? `${id}${query}` : id;
+  if (blobCache.has(key)) return blobCache.get(key);
+  if (blobPending.has(key)) return blobPending.get(key);
+  const task = (async () => {
+    // дедуплицируем параллельные запросы и повторяем при обрыве чтения тела через туннель
+    const backoffs = [350, 900, 1800];
+    let lastErr = null;
+    for (let attempt = 0; attempt <= backoffs.length; attempt++) {
+      try {
+        const res = await fetchWithRetry(`/api/files/${id}${query}`, { headers: headers() }, { retryNetwork: true });
+        if (!res.ok) throw new ApiError(res.status, "Файл недоступен");
+        const blob = await res.blob();
+        if (!blob.size) throw new Error("Пустой ответ сервера");
+        const url = URL.createObjectURL(blob);
+        blobCache.set(key, url);
+        return url;
+      } catch (err) {
+        lastErr = err;
+        if (err.status && err.status >= 400 && err.status < 500) break;
+        if (attempt < backoffs.length) {
+          await sleep(backoffs[attempt]);
+        }
+      }
+    }
+    throw normalizeNetworkError(lastErr || new Error("Не удалось загрузить файл"));
+  })();
+  blobPending.set(key, task);
+  try {
+    return await task;
+  } finally {
+    blobPending.delete(key);
+  }
 }
 
 export function wsUrl(path) {

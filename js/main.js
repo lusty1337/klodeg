@@ -4,7 +4,7 @@ import {
   $, $$, el, toast, fmtReset, fmtDateTime, hydrateIcons, setIcon, isMobile, copyText, ask,
   CLAUDE_STARBURST_SVG, NEUROHUB_LOGO_SVG,
 } from "./ui.js";
-import { initChat, loadChats, newChat, setChatRole, getSelectedModel } from "./chat.js";
+import { initChat, loadChats, newChat, setChatRole, setChatCanThink, getSelectedModel } from "./chat.js";
 import { initAdmin, loadAdmin } from "./admin.js";
 import { initImage, loadImageMode } from "./image.js";
 import { initVoice, loadVoiceMode, stopCall } from "./voice.js";
@@ -409,6 +409,7 @@ async function enterApp() {
 
   const isAdmin = state.user.role === "admin";
   setChatRole(state.user.role);
+  setChatCanThink(isAdmin || state.user.perms.think !== false);
   applyBrand(isAdmin ? "neurohub" : "claude", true);
 
   $("#auth").classList.add("hidden");
@@ -781,6 +782,10 @@ async function refreshStatus() {
     isLoading = key === "loading";
     paintModelLabels();
     updateLock(s.ai_locked, s.user_ai_disabled);
+    if (typeof s.user_can_think === "boolean") {
+      if (state.user?.perms) state.user.perms.think = s.user_can_think;
+      setChatCanThink(s.user_can_think);
+    }
     window.dispatchEvent(new CustomEvent("nh:status", { detail: s }));
   } catch {}
   scheduleStatusPoll(isLoading);

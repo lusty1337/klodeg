@@ -420,15 +420,33 @@ function showPlan(p) {
   $("#img-plan-meta").textContent = `${p.width}×${p.height} · ${p.steps} шагов · CFG ${p.cfg_scale} · ${p.sampler_name}${guideTag}`;
 }
 
+let heroSeq = 0;
+
 async function showHero(rec) {
   const box = $("#img-hero");
+  const seq = ++heroSeq;
+  box.replaceChildren(
+    el("div", { class: "placeholder" }, icon("image", 30), el("p", { text: "Загружаю картинку…" }))
+  );
   let u;
   try {
-    u = await fileUrl(rec.id);
-  } catch {
+    // лёгкий preview (~140 КБ JPEG) мгновенно грузится даже через мобильный туннель
+    u = await fileUrl(rec.id, "?preview=1");
+  } catch (e) {
+    if (seq !== heroSeq) return;
+    box.replaceChildren(
+      el(
+        "div",
+        { class: "placeholder" },
+        icon("image", 30),
+        el("p", { text: "Не удалось загрузить картинку" }),
+        el("button", { class: "btn small primary", type: "button", onclick: () => showHero(rec) }, icon("refresh", 14), "Повторить")
+      )
+    );
     return;
   }
-  const dlName = `image_${rec.seed || rec.id}.png`;
+  if (seq !== heroSeq) return;
+  const dlName = `image_${rec.seed || rec.id}.jpg`;
   const modelName = rec.model_label || (rec.model || "").replace(/\.safetensors$/, "");
   const metaText = isAdmin
     ? `${modelName} · ${rec.width}×${rec.height} · ${rec.steps} шагов · CFG ${rec.cfg_scale} · seed ${rec.seed}`
@@ -464,10 +482,11 @@ function renderGallery() {
   }
   grid.replaceChildren(
     ...gallery.map((rec) => {
-      const img = el("img", { alt: rec.prompt, loading: "lazy" });
-      fileUrl(rec.id).then((u) => (img.src = u)).catch(() => {});
+      // без loading="lazy": в iOS Safari асинхронный blob-URL с lazy часто остаётся серым квадратом
+      const img = el("img", { alt: rec.prompt || "" });
+      fileUrl(rec.id, "?thumb=1").then((u) => (img.src = u)).catch(() => {});
       return el("button", {
-        class: "gal-card", type: "button", title: rec.prompt,
+        class: "gal-card", type: "button", title: rec.prompt || "",
         onclick: () => {
           showHero(rec);
           $("#img-hero").scrollIntoView({ behavior: "smooth", block: "start" });

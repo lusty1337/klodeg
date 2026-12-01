@@ -53,6 +53,8 @@ const S = {
   web: localStorage.getItem("nh_web_v2") !== "0",
   // по умолчанию "Размышление" выключено; без него уровень Effort не влияет на генерацию
   think: localStorage.getItem("nh_think_v2") === "1",
+  // индивидуальный доступ к режиму размышлений (отключается админом на конкретном пользователе)
+  canThink: true,
   isAdmin: false,
   generatingChats: new Set(),
   // синхронная блокировка на время POST /api/chats и до старта стрима - не даёт продублировать сообщение быстрыми тапами
@@ -87,6 +89,12 @@ function modelById(id) {
 
 export function setChatRole(role) {
   S.isAdmin = role === "admin";
+}
+
+export function setChatCanThink(allowed) {
+  S.canThink = Boolean(allowed);
+  if (!S.canThink) S.think = false;
+  syncModelUi();
 }
 
 function closeComposerMenus() {
@@ -183,15 +191,21 @@ function selectEffort(eff) {
 function syncModelUi() {
   const m = getSelectedModel();
   const eff = EFFORT_INFO[S.effort] || EFFORT_INFO.medium;
+  const effectiveThink = S.canThink && S.think;
   if (E.modelBtnName) E.modelBtnName.textContent = m.name;
   if (E.modelBtnEffort) {
     E.modelBtnEffort.textContent = `· ${eff.label}`;
-    E.modelBtnEffort.classList.toggle("hidden", !S.think);
+    E.modelBtnEffort.classList.toggle("hidden", !effectiveThink);
   }
-  if (E.modelThink) E.modelThink.checked = S.think;
+  if (E.modelThinkSep) E.modelThinkSep.classList.toggle("hidden", !S.canThink);
+  if (E.modelThinkRow) E.modelThinkRow.classList.toggle("hidden", !S.canThink);
+  if (E.effortBlock) {
+    E.effortBlock.classList.toggle("hidden", !S.canThink);
+    E.effortBlock.classList.toggle("is-inactive", !effectiveThink);
+  }
+  if (E.modelThink) E.modelThink.checked = effectiveThink;
   if (E.webToggle) E.webToggle.checked = S.web;
-  if (E.effortBlock) E.effortBlock.classList.toggle("is-inactive", !S.think);
-  if (E.effortHint) E.effortHint.textContent = S.think ? eff.hint : "Выкл.";
+  if (E.effortHint) E.effortHint.textContent = effectiveThink ? eff.hint : "Выкл.";
   if (E.effortSeg) {
     E.effortSeg.style.setProperty("--idx", String(eff.idx));
     $$("button[data-effort]", E.effortSeg).forEach((b) => {
@@ -229,6 +243,8 @@ export function initChat({ onUsage, onDraining }) {
     modelScrim: $("#model-scrim"),
     modelClose: $("#btn-model-close"),
     modelList: $("#model-list"),
+    modelThinkSep: $("#model-popover .pop-sep"),
+    modelThinkRow: $("#model-popover .model-think-row"),
     modelThink: $("#model-pop-think"),
     effortBlock: $("#effort-block"),
     effortSeg: $("#effort-seg"),
@@ -981,7 +997,7 @@ async function send(resend) {
       content,
       attachments: atts.map((a) => a.id),
       web_search: S.web,
-      think: S.think,
+      think: S.canThink && S.think,
       model: S.model,
       effort: S.effort,
       reuse_last_user: Boolean(resend?.reuse),
