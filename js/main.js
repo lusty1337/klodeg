@@ -410,6 +410,9 @@ async function enterApp() {
   const isAdmin = state.user.role === "admin";
   setChatRole(state.user.role);
   setChatCanThink(isAdmin || state.user.perms.think !== false);
+  window.dispatchEvent(new CustomEvent("nh:privacy-changed", {
+    detail: { is_admin: isAdmin, data_collection: state.user.data_collection !== false },
+  }));
   applyBrand(isAdmin ? "neurohub" : "claude", true);
 
   $("#auth").classList.add("hidden");
@@ -897,7 +900,11 @@ $("#btn-rotate-api-key")?.addEventListener("click", async () => {
 
 function selectSettingsTab(tab) {
   if (tab === "api" && !state.user?.perms?.api) tab = "general";
-  $$(".settings-tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
+  $$(".settings-tab").forEach((b) => {
+    const active = b.dataset.tab === tab;
+    b.setAttribute("aria-selected", String(active));
+    if (active) b.scrollIntoView({ block: "nearest", inline: "center" });
+  });
   $$(".settings-panel").forEach((p) => {
     const match = p.dataset.panel === tab;
     p.classList.toggle("hidden", !match);
@@ -922,9 +929,13 @@ function openSettings(tab = "general") {
   f.instructions.value = state.user.instructions || "";
   f.style_profile.value = state.user.style_profile || "";
   f.adapt_style.checked = state.user.adapt_style !== false;
+  if (f.data_collection) f.data_collection.checked = state.user.data_collection !== false;
   f.old_password.value = f.new_password.value = "";
+  if (f.confirm_password) f.confirm_password.value = "";
   f.api_url.value = localStorage.getItem("nh_api") || "";
   $("#settings-error").textContent = "";
+  const pwErr = $("#password-error");
+  if (pwErr) pwErr.textContent = "";
   renderUsageSettingsCard(state.usage);
   syncThemeControls();
   selectSettingsTab(tab);
@@ -934,7 +945,75 @@ function openSettings(tab = "general") {
 
 $("#btn-settings").addEventListener("click", () => openSettings("general"));
 $("#pop-settings")?.addEventListener("click", () => openSettings("general"));
+$("#pop-password")?.addEventListener("click", () => openSettings("account"));
 $("#pop-usage")?.addEventListener("click", () => openSettings("usage"));
+window.addEventListener("nh:open-privacy-settings", () => openSettings("privacy"));
+
+async function submitPasswordChange(f) {
+  const pwErr = $("#password-error");
+  if (pwErr) pwErr.textContent = "";
+  const oldPw = f.old_password.value;
+  const newPw = f.new_password.value;
+  const confirmPw = f.confirm_password ? f.confirm_password.value : newPw;
+  if (!oldPw) throw new Error("Введите текущий пароль");
+  if (newPw.length < 4) throw new Error("Новый пароль должен быть не короче 4 символов");
+  if (newPw !== confirmPw) throw new Error("Новые пароли не совпадают");
+  await api("/api/me/password", {
+    method: "PUT",
+    body: { old_password: oldPw, new_password: newPw },
+  });
+  f.old_password.value = "";
+  f.new_password.value = "";
+  if (f.confirm_password) f.confirm_password.value = "";
+}
+
+$("#btn-change-password")?.addEventListener("click", async () => {
+  const f = $("#settings-form");
+  const btn = $("#btn-change-password");
+  const pwErr = $("#password-error");
+  if (pwErr) pwErr.textContent = "";
+  $("#settings-error").textContent = "";
+  btn.disabled = true;
+  try {
+    await submitPasswordChange(f);
+    toast("Пароль изменён");
+  } catch (err) {
+    if (pwErr) pwErr.textContent = err.message;
+    else $("#settings-error").textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// мгновенно сохраняем переключатель сбора данных, чтобы надпись в генерации сразу пропала/появилась
+$("#settings-data-collection")?.addEventListener("change", async (e) => {
+  const box = e.currentTarget;
+  const want = box.checked;
+  const f = $("#settings-form");
+  box.disabled = true;
+  try {
+    await api("/api/me/settings", {
+      method: "PUT",
+      body: {
+        about_me: f.about_me.value,
+        instructions: f.instructions.value,
+        style_profile: f.style_profile.value,
+        adapt_style: f.adapt_style.checked,
+        data_collection: want,
+      },
+    });
+    state.user.data_collection = want;
+    window.dispatchEvent(new CustomEvent("nh:privacy-changed", {
+      detail: { is_admin: state.user.role === "admin", data_collection: want },
+    }));
+    toast(want ? "Сбор данных включён" : "Сбор данных отключён — новые чаты и картинки скрыты от админов");
+  } catch (err) {
+    box.checked = !want;
+    toast(err.message, true);
+  } finally {
+    box.disabled = false;
+  }
+});
 
 $("#btn-analyze-style").addEventListener("click", async () => {
   const btn = $("#btn-analyze-style");
@@ -958,13 +1037,14 @@ $("#settings-save").addEventListener("click", async (e) => {
   e.preventDefault();
   const f = $("#settings-form");
   $("#settings-error").textContent = "";
+  const pwErr = $("#password-error");
+  if (pwErr) pwErr.textContent = "";
   try {
-    if (f.new_password.value) {
-      await api("/api/me/password", {
-        method: "PUT",
-        body: { old_password: f.old_password.value, new_password: f.new_password.value },
-      });
+    const pwChanged = Boolean(f.new_password.value || (f.confirm_password && f.confirm_password.value));
+    if (pwChanged) {
+      await submitPasswordChange(f);
     }
+    const dcVal = f.data_collection ? f.data_collection.checked : (state.user.data_collection !== false);
     await api("/api/me/settings", {
       method: "PUT",
       body: {
@@ -972,6 +1052,7 @@ $("#settings-save").addEventListener("click", async (e) => {
         instructions: f.instructions.value,
         style_profile: f.style_profile.value,
         adapt_style: f.adapt_style.checked,
+        data_collection: dcVal,
       },
     });
     Object.assign(state.user, {
@@ -979,7 +1060,11 @@ $("#settings-save").addEventListener("click", async (e) => {
       instructions: f.instructions.value,
       style_profile: f.style_profile.value,
       adapt_style: f.adapt_style.checked,
+      data_collection: dcVal,
     });
+    window.dispatchEvent(new CustomEvent("nh:privacy-changed", {
+      detail: { is_admin: state.user.role === "admin", data_collection: dcVal },
+    }));
     const newApi = f.api_url.value.trim().replace(/\/$/, "");
     if (newApi !== (localStorage.getItem("nh_api") || "")) {
       newApi ? localStorage.setItem("nh_api", newApi) : localStorage.removeItem("nh_api");
@@ -987,7 +1072,7 @@ $("#settings-save").addEventListener("click", async (e) => {
       return;
     }
     dlg.close();
-    toast("Настройки сохранены");
+    toast(pwChanged ? "Настройки и пароль сохранены" : "Настройки сохранены");
   } catch (err) {
     $("#settings-error").textContent = err.message;
   }

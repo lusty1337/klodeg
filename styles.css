@@ -1056,6 +1056,15 @@ dialog.sheet.settings-sheet { width: min(760px, calc(100% - 32px)); }
 }
 .img-error-box p { margin: 0; overflow-wrap: anywhere; }
 .img-error-box .btn { justify-self: start; }
+.img-privacy-note {
+  margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--muted);
+}
+.img-privacy-note .link-btn { font-size: inherit; color: var(--text-2); }
+.privacy-toggle-card {
+  display: grid; gap: 8px; padding: 14px 16px; border-radius: var(--r-m);
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.privacy-toggle-card .switch strong { font-weight: 600; color: var(--text); }
 .image-layout { display: grid; grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr); gap: 24px; align-items: start; }
 .img-form { display: grid; gap: 16px; }
 .img-quota-chip {

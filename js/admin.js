@@ -117,12 +117,15 @@ function renderAdminActiveImage(job) {
   const active = Boolean(job && !job.finished);
   card.classList.toggle("hidden", !active);
   if (!active) return;
-  const who = job.username ? ` · ${job.username}` : "";
+  const isPriv = Boolean(job.private);
+  const who = isPriv ? "" : (job.username ? ` · ${job.username}` : "");
   $("#admin-forge-active-title").textContent = job.kind === "warmup"
     ? `Прогрев Forge${who}`
-    : `Генерация картинки${who}`;
-  const req = job.request_text ? `«${job.request_text.slice(0, 140)}${job.request_text.length > 140 ? "…" : ""}»` : (job.text || "Выполняется…");
-  $("#admin-forge-active-prompt").textContent = job.text && job.request_text ? `${job.text} · ${req}` : req;
+    : (isPriv ? "Приватная генерация картинки" : `Генерация картинки${who}`);
+  const req = isPriv
+    ? "Пользователь отключил сбор данных · детали скрыты"
+    : (job.request_text ? `«${job.request_text.slice(0, 140)}${job.request_text.length > 140 ? "…" : ""}»` : (job.text || "Выполняется…"));
+  $("#admin-forge-active-prompt").textContent = (!isPriv && job.text && job.request_text) ? `${job.text} · ${req}` : req;
   const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
   $("#admin-forge-active-pct").textContent = `${pct}%`;
   $("#admin-forge-active-bar").style.width = `${pct}%`;

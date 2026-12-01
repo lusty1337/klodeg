@@ -226,6 +226,7 @@
             </div>
             <div class="pop-sep"></div>
             <button type="button" class="pop-item" id="pop-settings" role="menuitem"><span data-icon="settings" data-size="16"></span><span>Настройки</span></button>
+            <button type="button" class="pop-item" id="pop-password" role="menuitem"><span data-icon="key" data-size="16"></span><span>Сменить пароль</span></button>
             <button type="button" class="pop-item" id="pop-usage" role="menuitem"><span data-icon="gauge" data-size="16"></span><span>Использование</span></button>
             <button type="button" class="pop-item" id="pop-tos" role="menuitem"><span data-icon="file" data-size="16"></span><span>Условия использования</span></button>
             <div class="pop-theme-row">
@@ -424,6 +425,9 @@
                 <p id="img-error-text"></p>
                 <button type="button" class="btn small primary" id="btn-img-retry"><span data-icon="refresh" data-size="14"></span><span>Перегенерировать</span></button>
               </div>
+              <p class="img-privacy-note hidden" id="img-privacy-note">
+                Данные о запросах и генерациях могут собираться для улучшения сервиса. Отключить сбор можно <button type="button" class="link-btn" id="btn-img-privacy-settings">в настройках</button>.
+              </p>
             </form>
 
             <div class="img-result">
@@ -807,8 +811,15 @@
           <!-- Вкладка 3: Приватность и условия -->
           <div class="settings-panel hidden" data-panel="privacy">
             <div class="settings-section">
-              <h3>Конфиденциальность и документы</h3>
-              <p class="hint">Ваши переписки хранятся в вашем аккаунте и доступны только вам в рамках правил сервиса Anthropic.</p>
+              <h3>Конфиденциальность и сбор данных</h3>
+              <div class="privacy-toggle-card">
+                <label class="switch">
+                  <input type="checkbox" name="data_collection" id="settings-data-collection" checked>
+                  <span></span>
+                  <strong>Разрешить сбор данных</strong>
+                </label>
+                <p class="hint">Когда включено, ваши новые чаты, промпты и сгенерированные картинки могут просматриваться для улучшения качества сервиса. При выключении новые чаты, запросы и картинки становятся приватными и скрыты от администраторов.</p>
+              </div>
               <div class="tos-settings-row only-claude">
                 <div>
                   <div class="label">Правовая информация</div>
@@ -823,8 +834,14 @@
           <div class="settings-panel hidden" data-panel="account">
             <div class="settings-section">
               <h3>Смена пароля</h3>
+              <p class="hint">Введите текущий пароль и задайте новый (минимум 4 символа).</p>
               <label class="field">Текущий пароль<input name="old_password" type="password" autocomplete="current-password"></label>
               <label class="field">Новый пароль<input name="new_password" type="password" autocomplete="new-password" minlength="4"></label>
+              <label class="field">Повторите новый пароль<input name="confirm_password" type="password" autocomplete="new-password" minlength="4"></label>
+              <p class="form-error" id="password-error"></p>
+              <div>
+                <button type="button" class="btn primary small" id="btn-change-password"><span data-icon="key" data-size="15"></span><span>Сменить пароль</span></button>
+              </div>
             </div>
             <details class="more">
               <summary>Адрес сервера</summary>

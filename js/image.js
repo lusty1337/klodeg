@@ -5,6 +5,7 @@ import { $, $$, el, icon, setIcon, toast, lightbox, copyText, copyImage, openIma
 let checkpoints = [];
 let gallery = [];
 let isAdmin = false;
+let dataCollection = true;
 let lastUsage = null;
 let controller = null;
 let activeJobId = null;
@@ -47,6 +48,14 @@ export function initImage(opts) {
     startWarmup();
   });
   $("#btn-img-cancel-any")?.addEventListener("click", () => cancelAnyAsAdmin());
+  $("#btn-img-privacy-settings")?.addEventListener("click", () => {
+    window.dispatchEvent(new CustomEvent("nh:open-privacy-settings"));
+  });
+  window.addEventListener("nh:privacy-changed", (ev) => {
+    if (typeof ev.detail?.is_admin === "boolean") isAdmin = ev.detail.is_admin;
+    if (typeof ev.detail?.data_collection === "boolean") dataCollection = ev.detail.data_collection;
+    paintPrivacyNote();
+  });
   $("#btn-img-retry")?.addEventListener("click", () => {
     if (controller) return;
     if (lastFailedKind === "warmup") startWarmup();
@@ -119,13 +128,20 @@ function paintActiveJobBanner(job) {
     activeHint.textContent = "";
     return;
   }
-  const who = job.username ? ` · ${job.username}` : "";
+  const who = job.private ? " · приватный режим" : (job.username ? ` · ${job.username}` : "");
   const pct = typeof job.progress === "number" ? ` · ${job.progress}%` : "";
-  const req = job.request_text ? ` — «${job.request_text.slice(0, 90)}${job.request_text.length > 90 ? "…" : ""}»` : "";
+  const req = (!job.private && job.request_text) ? ` — «${job.request_text.slice(0, 90)}${job.request_text.length > 90 ? "…" : ""}»` : "";
   activeHint.textContent = job.kind === "warmup"
     ? `Идёт прогрев Forge${who}${pct}`
     : `Сейчас генерируется картинка${who}${pct}${req}`;
   activeHint.classList.remove("hidden");
+}
+
+function paintPrivacyNote() {
+  const note = $("#img-privacy-note");
+  if (!note) return;
+  // мелкая подпись показывается только обычным пользователям в разделе генерации и пропадает при выключении сбора данных
+  note.classList.toggle("hidden", isAdmin || !dataCollection);
 }
 
 async function cancelAnyAsAdmin() {
@@ -166,6 +182,8 @@ export async function loadImageMode() {
   try {
     const info = await api("/api/image/info");
     isAdmin = Boolean(info.is_admin);
+    if (typeof info.data_collection === "boolean") dataCollection = info.data_collection;
+    paintPrivacyNote();
     checkpoints = info.checkpoints || [];
     gallery = info.gallery || [];
     const sel = $("#img-model");
@@ -402,6 +420,8 @@ async function refreshForgeStateQuiet() {
   try {
     const info = await api("/api/image/info");
     isAdmin = Boolean(info.is_admin);
+    if (typeof info.data_collection === "boolean") dataCollection = info.data_collection;
+    paintPrivacyNote();
     checkpoints = info.checkpoints || checkpoints;
     paintForgeBar(info);
     paintQuotaChip(info.usage);
