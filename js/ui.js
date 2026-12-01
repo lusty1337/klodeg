@@ -53,6 +53,13 @@ const P = {
   pen: '<path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/>',
   book: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
   lightbulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
+  zoomIn: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6M8 11h6"/>',
+  zoomOut: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/><path d="M8 11h6"/>',
+  undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>',
+  eraser: '<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>',
+  square: '<rect x="4" y="4" width="16" height="16" rx="2"/>',
+  arrowUpRight: '<path d="M7 17 17 7"/><path d="M7 7h10v10"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
 };
 
 export function icon(name, size = 18) {
@@ -347,16 +354,601 @@ export function fmtLastSeen(ts) {
   return `${d.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" })} в ${hhmm}`;
 }
 
-export function lightbox(src) {
-  const box = el("div", { class: "lightbox", onclick: () => box.remove() }, el("img", { src, alt: "" }));
-  const onKey = (e) => {
-    if (e.key === "Escape") {
-      box.remove();
-      document.removeEventListener("keydown", onKey);
+// ---------------- копирование, зум и редактор изображений ----------------
+function loadImageElement(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (!String(src).startsWith("blob:") && !String(src).startsWith("data:")) {
+      img.crossOrigin = "anonymous";
     }
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Не удалось загрузить изображение"));
+    img.src = src;
+  });
+}
+
+function canvasToPngBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("Не удалось подготовить PNG"))), "image/png");
+  });
+}
+
+async function sourceToPngBlob(srcOrCanvas) {
+  if (srcOrCanvas instanceof HTMLCanvasElement) {
+    return canvasToPngBlob(srcOrCanvas);
+  }
+  const src = String(srcOrCanvas || "");
+  if (!src) throw new Error("Пустой адрес изображения");
+  try {
+    const resp = await fetch(src);
+    const blob = await resp.blob();
+    if (blob.type === "image/png") return blob;
+  } catch {}
+  const img = await loadImageElement(src);
+  const c = document.createElement("canvas");
+  c.width = img.naturalWidth || img.width;
+  c.height = img.naturalHeight || img.height;
+  c.getContext("2d").drawImage(img, 0, 0);
+  return canvasToPngBlob(c);
+}
+
+/** Копирует изображение (URL или canvas) в системный буфер обмена как PNG. */
+export async function copyImage(srcOrCanvas, label = "Картинка скопирована") {
+  if (!navigator.clipboard?.write || typeof window.ClipboardItem === "undefined") {
+    toast("Копирование фото доступно по HTTPS — используй «Скачать»", true);
+    return false;
+  }
+  try {
+    // Safari требует вызов ClipboardItem с Promise внутри жеста пользователя, Chrome поддерживает оба варианта
+    const pngPromise = sourceToPngBlob(srcOrCanvas);
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
+    } catch {
+      const blob = await pngPromise;
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    }
+    toast(label);
+    return true;
+  } catch {
+    toast("Не удалось скопировать фото — попробуй «Скачать»", true);
+    return false;
+  }
+}
+
+export function lightbox(src, opts = {}) {
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let dragging = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let startTx = 0;
+  let startTy = 0;
+  let moved = false;
+  let pinchDist = 0;
+  let pinchScale = 1;
+  let lastTap = 0;
+
+  const img = el("img", { src, alt: opts.alt || "", draggable: "false" });
+  const stage = el("div", { class: "lb-stage" }, img);
+  const pctLabel = el("span", { class: "lb-pct", text: "100%" });
+
+  const clampPan = () => {
+    if (scale <= 1.01) {
+      tx = 0;
+      ty = 0;
+      return;
+    }
+    const maxX = Math.max(0, (img.offsetWidth * scale - stage.clientWidth) / 2 + 60);
+    const maxY = Math.max(0, (img.offsetHeight * scale - stage.clientHeight) / 2 + 60);
+    tx = Math.max(-maxX, Math.min(maxX, tx));
+    ty = Math.max(-maxY, Math.min(maxY, ty));
   };
+
+  const applyTransform = (animate = false) => {
+    clampPan();
+    img.classList.toggle("is-anim", animate);
+    img.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+    stage.classList.toggle("is-zoomed", scale > 1.01);
+    pctLabel.textContent = `${Math.round(scale * 100)}%`;
+  };
+
+  const setZoom = (next, animate = true) => {
+    scale = Math.max(1, Math.min(5, Math.round(next * 100) / 100));
+    if (scale <= 1.01) {
+      scale = 1;
+      tx = 0;
+      ty = 0;
+    }
+    applyTransform(animate);
+  };
+
+  const close = () => {
+    document.removeEventListener("keydown", onKey);
+    box.remove();
+  };
+
+  const onKey = (e) => {
+    if (e.key === "Escape") close();
+    else if (e.key === "+" || e.key === "=") setZoom(scale + 0.5);
+    else if (e.key === "-") setZoom(scale - 0.5);
+    else if (e.key === "0") setZoom(1);
+  };
+
+  const bar = el(
+    "div",
+    { class: "lb-bar", onclick: (e) => e.stopPropagation() },
+    el(
+      "div",
+      { class: "lb-group" },
+      el("button", { type: "button", class: "lb-btn", title: "Отдалить", "aria-label": "Отдалить", onclick: () => setZoom(scale - 0.5) }, icon("zoomOut", 17)),
+      el("button", { type: "button", class: "lb-btn lb-reset", title: "Сбросить масштаб", onclick: () => setZoom(1) }, pctLabel),
+      el("button", { type: "button", class: "lb-btn", title: "Приблизить", "aria-label": "Приблизить", onclick: () => setZoom(scale + 0.5) }, icon("zoomIn", 17))
+    ),
+    el(
+      "div",
+      { class: "lb-group" },
+      el("button", {
+        type: "button",
+        class: "lb-btn",
+        title: "Рисовать на фото",
+        onclick: () => {
+          close();
+          openImageEditor(src, opts);
+        },
+      }, icon("pen", 16), el("span", { text: "Рисовать" })),
+      el("button", {
+        type: "button",
+        class: "lb-btn",
+        title: "Копировать изображение",
+        onclick: () => copyImage(src),
+      }, icon("copy", 16), el("span", { text: "Копировать" })),
+      el("a", {
+        class: "lb-btn",
+        href: src,
+        download: opts.downloadName || "image.png",
+        title: "Скачать",
+      }, icon("download", 16), el("span", { text: "Скачать" })),
+      el("button", {
+        type: "button",
+        class: "lb-btn lb-close",
+        title: "Закрыть",
+        "aria-label": "Закрыть",
+        onclick: close,
+      }, icon("close", 18))
+    )
+  );
+
+  stage.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.22 : 1 / 1.22;
+    setZoom(scale * factor, false);
+  }, { passive: false });
+
+  stage.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    setZoom(scale > 1.1 ? 1 : 2.5, true);
+  });
+
+  stage.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch") return;
+    if (scale <= 1.01) return;
+    dragging = true;
+    moved = false;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    startTx = tx;
+    startTy = ty;
+    stage.classList.add("is-dragging");
+    stage.setPointerCapture?.(e.pointerId);
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - dragStartX;
+    const dy = e.clientY - dragStartY;
+    if (Math.hypot(dx, dy) > 4) moved = true;
+    tx = startTx + dx;
+    ty = startTy + dy;
+    applyTransform(false);
+  });
+  const endDrag = () => {
+    dragging = false;
+    stage.classList.remove("is-dragging");
+  };
+  stage.addEventListener("pointerup", endDrag);
+  stage.addEventListener("pointercancel", endDrag);
+
+  // pinch-to-zoom и перетаскивание на телефонах
+  stage.addEventListener("touchstart", (e) => {
+    if (e.touches.length === 2) {
+      pinchDist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      pinchScale = scale;
+      dragging = false;
+    } else if (e.touches.length === 1) {
+      const now = Date.now();
+      if (now - lastTap < 280) {
+        setZoom(scale > 1.1 ? 1 : 2.5, true);
+        lastTap = 0;
+        return;
+      }
+      lastTap = now;
+      if (scale > 1.01) {
+        dragging = true;
+        moved = false;
+        dragStartX = e.touches[0].clientX;
+        dragStartY = e.touches[0].clientY;
+        startTx = tx;
+        startTy = ty;
+      }
+    }
+  }, { passive: true });
+  stage.addEventListener("touchmove", (e) => {
+    if (e.touches.length === 2 && pinchDist > 0) {
+      e.preventDefault();
+      const d = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      setZoom(pinchScale * (d / pinchDist), false);
+    } else if (e.touches.length === 1 && dragging) {
+      e.preventDefault();
+      tx = startTx + (e.touches[0].clientX - dragStartX);
+      ty = startTy + (e.touches[0].clientY - dragStartY);
+      moved = true;
+      applyTransform(false);
+    }
+  }, { passive: false });
+  stage.addEventListener("touchend", () => {
+    pinchDist = 0;
+    dragging = false;
+  });
+
+  stage.addEventListener("click", (e) => {
+    if (moved) {
+      moved = false;
+      return;
+    }
+    if (e.target === stage && scale <= 1.01) close();
+  });
+
+  const box = el("div", { class: "lightbox" }, bar, stage);
   document.addEventListener("keydown", onKey);
   document.body.append(box);
+}
+
+const EDITOR_COLORS = ["#ef4444", "#f59e0b", "#22c55e", "#3b82f6", "#ffffff", "#111111"];
+
+/** Полноэкранный редактор для рисования прямо поверх фото (кисть, стрелка, рамка, ластик, копирование, скачивание). */
+export async function openImageEditor(src, opts = {}) {
+  let img;
+  try {
+    img = await loadImageElement(src);
+  } catch (e) {
+    return toast(e.message, true);
+  }
+
+  const w = img.naturalWidth || img.width || 1024;
+  const h = img.naturalHeight || img.height || 1024;
+  // масштабируем толщину кисти от разрешения фото, чтобы 6px выглядели одинаково на 512px и 1536px
+  const strokeScale = Math.max(0.75, Math.max(w, h) / 900);
+
+  let tool = "brush"; // brush | arrow | rect | eraser
+  let color = EDITOR_COLORS[0];
+  let size = 6;
+  const undoStack = [];
+  const MAX_UNDO = 25;
+
+  const baseCanvas = el("canvas", { class: "ie-canvas ie-base", width: w, height: h });
+  const drawCanvas = el("canvas", { class: "ie-canvas ie-draw", width: w, height: h });
+  const prevCanvas = el("canvas", { class: "ie-canvas ie-prev", width: w, height: h });
+  baseCanvas.getContext("2d").drawImage(img, 0, 0, w, h);
+  const drawCtx = drawCanvas.getContext("2d", { willReadFrequently: true });
+  const prevCtx = prevCanvas.getContext("2d");
+
+  const stackWrap = el(
+    "div",
+    { class: "ie-canvas-wrap", style: `aspect-ratio:${w} / ${h}` },
+    baseCanvas,
+    drawCanvas,
+    prevCanvas
+  );
+
+  const pushUndo = () => {
+    try {
+      undoStack.push(drawCtx.getImageData(0, 0, w, h));
+      if (undoStack.length > MAX_UNDO) undoStack.shift();
+      syncUndoBtn();
+    } catch {}
+  };
+
+  const undo = () => {
+    if (!undoStack.length) return;
+    const prev = undoStack.pop();
+    drawCtx.putImageData(prev, 0, 0);
+    syncUndoBtn();
+  };
+
+  const clearLayer = () => {
+    pushUndo();
+    drawCtx.clearRect(0, 0, w, h);
+  };
+
+  const flattenCanvas = () => {
+    const out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext("2d");
+    ctx.drawImage(baseCanvas, 0, 0);
+    ctx.drawImage(drawCanvas, 0, 0);
+    return out;
+  };
+
+  let drawing = false;
+  let startPt = null;
+  let lastPt = null;
+
+  const toCanvasPt = (e) => {
+    const r = prevCanvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - r.left) / Math.max(1, r.width)) * w,
+      y: ((e.clientY - r.top) / Math.max(1, r.height)) * h,
+    };
+  };
+
+  const drawArrow = (ctx, x1, y1, x2, y2, lw) => {
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const head = Math.max(14, lw * 3.4);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - head * Math.cos(angle - Math.PI / 6), y2 - head * Math.sin(angle - Math.PI / 6));
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - head * Math.cos(angle + Math.PI / 6), y2 - head * Math.sin(angle + Math.PI / 6));
+    ctx.stroke();
+  };
+
+  const drawShape = (ctx, shapeTool, p1, p2) => {
+    const lw = size * strokeScale;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (shapeTool === "arrow") {
+      drawArrow(ctx, p1.x, p1.y, p2.x, p2.y, lw);
+    } else if (shapeTool === "rect") {
+      ctx.strokeRect(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
+    }
+    ctx.restore();
+  };
+
+  prevCanvas.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.preventDefault();
+    prevCanvas.setPointerCapture?.(e.pointerId);
+    pushUndo();
+    drawing = true;
+    const pt = toCanvasPt(e);
+    startPt = pt;
+    lastPt = pt;
+    if (tool === "brush" || tool === "eraser") {
+      const lw = size * strokeScale * (tool === "eraser" ? 2.2 : 1);
+      drawCtx.save();
+      drawCtx.globalCompositeOperation = tool === "eraser" ? "destination-out" : "source-over";
+      drawCtx.strokeStyle = color;
+      drawCtx.fillStyle = color;
+      drawCtx.lineWidth = lw;
+      drawCtx.lineCap = "round";
+      drawCtx.lineJoin = "round";
+      drawCtx.beginPath();
+      drawCtx.arc(pt.x, pt.y, lw / 2, 0, Math.PI * 2);
+      drawCtx.fill();
+      drawCtx.restore();
+    }
+  });
+
+  prevCanvas.addEventListener("pointermove", (e) => {
+    if (!drawing) return;
+    e.preventDefault();
+    const pt = toCanvasPt(e);
+    if (tool === "brush" || tool === "eraser") {
+      const lw = size * strokeScale * (tool === "eraser" ? 2.2 : 1);
+      drawCtx.save();
+      drawCtx.globalCompositeOperation = tool === "eraser" ? "destination-out" : "source-over";
+      drawCtx.strokeStyle = color;
+      drawCtx.lineWidth = lw;
+      drawCtx.lineCap = "round";
+      drawCtx.lineJoin = "round";
+      drawCtx.beginPath();
+      drawCtx.moveTo(lastPt.x, lastPt.y);
+      drawCtx.lineTo(pt.x, pt.y);
+      drawCtx.stroke();
+      drawCtx.restore();
+      lastPt = pt;
+    } else {
+      prevCtx.clearRect(0, 0, w, h);
+      drawShape(prevCtx, tool, startPt, pt);
+      lastPt = pt;
+    }
+  });
+
+  const endStroke = () => {
+    if (!drawing) return;
+    drawing = false;
+    if (tool === "arrow" || tool === "rect") {
+      prevCtx.clearRect(0, 0, w, h);
+      if (startPt && lastPt && Math.hypot(lastPt.x - startPt.x, lastPt.y - startPt.y) > 2) {
+        drawShape(drawCtx, tool, startPt, lastPt);
+      }
+    }
+  };
+  prevCanvas.addEventListener("pointerup", endStroke);
+  prevCanvas.addEventListener("pointercancel", endStroke);
+
+  const toolBtns = [];
+  const makeToolBtn = (id, ico, label) => {
+    const b = el("button", {
+      type: "button",
+      class: "ie-btn",
+      "aria-pressed": String(tool === id),
+      title: label,
+      onclick: () => {
+        tool = id;
+        for (const x of toolBtns) x.setAttribute("aria-pressed", String(x.dataset.tool === tool));
+      },
+    }, icon(ico, 16), el("span", { text: label }));
+    b.dataset.tool = id;
+    toolBtns.push(b);
+    return b;
+  };
+
+  const swatchBtns = [];
+  const customColor = el("input", {
+    type: "color",
+    class: "ie-color-picker",
+    value: color,
+    title: "Свой цвет",
+    "aria-label": "Свой цвет",
+    oninput: (e) => {
+      color = e.target.value;
+      for (const s of swatchBtns) s.setAttribute("aria-pressed", "false");
+    },
+  });
+  for (const hex of EDITOR_COLORS) {
+    const sw = el("button", {
+      type: "button",
+      class: "ie-swatch",
+      style: `background:${hex}`,
+      "aria-pressed": String(hex === color),
+      "aria-label": `Цвет ${hex}`,
+      onclick: () => {
+        color = hex;
+        customColor.value = hex;
+        for (const s of swatchBtns) s.setAttribute("aria-pressed", String(s === sw));
+        if (tool === "eraser") {
+          tool = "brush";
+          for (const x of toolBtns) x.setAttribute("aria-pressed", String(x.dataset.tool === "brush"));
+        }
+      },
+    });
+    swatchBtns.push(sw);
+  }
+
+  const sizeVal = el("span", { class: "ie-size-val", text: `${size}` });
+  const sizeInput = el("input", {
+    type: "range",
+    class: "ie-size",
+    min: "2",
+    max: "32",
+    value: String(size),
+    "aria-label": "Толщина кисти",
+    oninput: (e) => {
+      size = Number(e.target.value) || 6;
+      sizeVal.textContent = String(size);
+    },
+  });
+
+  const undoBtn = el("button", { type: "button", class: "ie-btn", title: "Отменить (Ctrl+Z)", onclick: undo }, icon("undo", 16));
+  const syncUndoBtn = () => {
+    undoBtn.disabled = undoStack.length === 0;
+  };
+  syncUndoBtn();
+
+  const close = () => {
+    document.removeEventListener("keydown", onKey);
+    window.removeEventListener("resize", fitCanvas);
+    modal.remove();
+  };
+
+  const onKey = (e) => {
+    if (e.key === "Escape") close();
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      undo();
+    }
+  };
+
+  const stageEl = el("div", { class: "ie-stage" }, stackWrap);
+  const fitCanvas = () => {
+    const pad = 28;
+    const availW = Math.max(120, stageEl.clientWidth - pad);
+    const availH = Math.max(120, stageEl.clientHeight - pad);
+    const ratio = w / h;
+    let cw = availW;
+    let ch = cw / ratio;
+    if (ch > availH) {
+      ch = availH;
+      cw = ch * ratio;
+    }
+    stackWrap.style.width = `${Math.round(cw)}px`;
+    stackWrap.style.height = `${Math.round(ch)}px`;
+  };
+
+  const topBar = el(
+    "div",
+    { class: "ie-bar ie-top" },
+    el("div", { class: "ie-group" },
+      makeToolBtn("brush", "pen", "Кисть"),
+      makeToolBtn("arrow", "arrowUpRight", "Стрелка"),
+      makeToolBtn("rect", "square", "Рамка"),
+      makeToolBtn("eraser", "eraser", "Ластик")
+    ),
+    el("div", { class: "ie-group" },
+      undoBtn,
+      el("button", { type: "button", class: "ie-btn", title: "Очистить рисунки", onclick: clearLayer }, icon("trash", 16), el("span", { text: "Очистить" })),
+      el("button", {
+        type: "button",
+        class: "ie-btn ie-primary",
+        title: "Скопировать с рисунком",
+        onclick: () => copyImage(flattenCanvas(), "Картинка скопирована"),
+      }, icon("copy", 16), el("span", { text: "Копировать" })),
+      el("button", {
+        type: "button",
+        class: "ie-btn",
+        title: "Скачать PNG",
+        onclick: async () => {
+          try {
+            const blob = await canvasToPngBlob(flattenCanvas());
+            const u = URL.createObjectURL(blob);
+            const a = el("a", { href: u, download: opts.downloadName || "edited_image.png" });
+            document.body.append(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(u), 2000);
+          } catch (e) {
+            toast(e.message, true);
+          }
+        },
+      }, icon("download", 16), el("span", { text: "Скачать" })),
+      el("button", { type: "button", class: "ie-btn ie-close", title: "Закрыть", "aria-label": "Закрыть", onclick: close }, icon("close", 18))
+    )
+  );
+
+  const bottomBar = el(
+    "div",
+    { class: "ie-bar ie-bottom" },
+    el("div", { class: "ie-swatches" }, ...swatchBtns, customColor),
+    el("label", { class: "ie-size-wrap" }, el("span", { text: "Толщина" }), sizeInput, sizeVal)
+  );
+
+  const modal = el(
+    "div",
+    { class: "img-editor", role: "dialog", "aria-modal": "true", "aria-label": "Редактор изображения" },
+    topBar,
+    stageEl,
+    bottomBar
+  );
+
+  document.addEventListener("keydown", onKey);
+  window.addEventListener("resize", fitCanvas);
+  document.body.append(modal);
+  fitCanvas();
 }
 
 // Тот же порог, что и в styles.css: ниже него боковая панель становится выезжающим меню.

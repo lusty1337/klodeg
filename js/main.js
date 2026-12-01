@@ -587,7 +587,8 @@ function renderUsageSettingsCard(u) {
   const host = $("#settings-usage-card");
   if (!host) return;
   host.classList.toggle("is-draining", quotaAnim.draining);
-  if (state.user?.role === "admin" || !u || (u.limit_5h == null && u.limit_week == null)) {
+  const hasImgLimit = Boolean(state.user?.perms?.image && u?.limit_images_5h != null);
+  if (state.user?.role === "admin" || !u || (u.limit_5h == null && u.limit_week == null && !hasImgLimit)) {
     host.replaceChildren(el("p", { class: "hint", text: "Для этого аккаунта лимиты использования не ограничены." }));
     return;
   }
@@ -623,6 +624,24 @@ function renderUsageSettingsCard(u) {
           { class: "usage-item-head" },
           el("div", {}, el("strong", { text: "Все модели (неделя)" }), el("span", { class: "hint", text: u.reset_week ? `Сбросится в ${fmtReset(u.reset_week, true)}` : "Недельное окно ещё не начато" })),
           el("span", { id: "settings-q-week-pct", class: "usage-pct", text: `${fmtPctText(pw, quotaAnim.draining)} использовано` })
+        ),
+        el("div", { class: "quota-track lg" }, fill)
+      )
+    );
+  }
+  if (hasImgLimit) {
+    const pImg = Number(u.pct_img_5h ?? 0);
+    const fill = el("div", { id: "settings-q-img-fill", class: quotaFillClass(pImg) });
+    fill.style.setProperty("--p", String(Math.min(1, pImg / 100)));
+    rows.push(
+      el(
+        "div",
+        { class: "usage-item" },
+        el(
+          "div",
+          { class: "usage-item-head" },
+          el("div", {}, el("strong", { text: "Генерация изображений (5 ч)" }), el("span", { class: "hint", text: u.reset_img_5h ? `Сбросится ${fmtReset(u.reset_img_5h, false)}` : "Окно 5 часов ещё не начато" })),
+          el("span", { id: "settings-q-img-pct", class: "usage-pct", text: `${u.used_img_5h || 0} / ${u.limit_images_5h}` })
         ),
         el("div", { class: "quota-track lg" }, fill)
       )
@@ -723,8 +742,9 @@ function paintModelLabels() {
   let key = s.llm_state;
   if (s.llm_paused) key = s.llm_pause_reason === "demucs" ? "paused_demucs" : "paused";
   else if (key === "offline" && s.llm_managed) key = "offline_managed";
-  const [cls, text] = STATE_TEXT[key] || STATE_TEXT.offline;
+  const [cls, rawText] = STATE_TEXT[key] || STATE_TEXT.offline;
   const isClaude = document.documentElement.dataset.brand === "claude";
+  const text = isClaude && key === "paused" ? "Серверы заняты" : rawText;
   // для гостей Claude спящий llama-server просыпается сам по первому запросу, не выдаём техническое "Модель спит"
   const claudeCalm = isClaude && (key === "ready" || key === "offline_managed");
   const effCls = claudeCalm ? "on" : cls;

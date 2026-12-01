@@ -107,7 +107,10 @@ function applyPresence(node, u) {
 function usageTexts(us) {
   const u5 = `5 ч: ${fmtTokens(us.used_5h)}${us.limit_5h != null ? ` / ${fmtTokens(us.limit_5h)} (${us.pct_5h}%)` : ""}${us.reset_5h ? ` · сброс ${fmtReset(us.reset_5h)}` : ""}`;
   const uw = `Неделя: ${fmtTokens(us.used_week)}${us.limit_week != null ? ` / ${fmtTokens(us.limit_week)} (${us.pct_week}%)` : ""}${us.reset_week ? ` · сброс ${fmtReset(us.reset_week, true)}` : ""}`;
-  return [u5, uw];
+  const uImg = (us.limit_images_5h != null || (us.used_img_5h || 0) > 0)
+    ? `Картинки (5 ч): ${us.used_img_5h || 0}${us.limit_images_5h != null ? ` / ${us.limit_images_5h}` : ""}${us.reset_img_5h ? ` · сброс ${fmtReset(us.reset_img_5h)}` : ""}`
+    : "";
+  return [u5, uw, uImg];
 }
 
 function startAdminPoll() {
@@ -428,8 +431,8 @@ function permSwitch(u, perm, label, allowAdminToggle = false) {
   return el("label", { class: "switch" }, box, el("span"), label);
 }
 
-function limitField(u, field, label) {
-  const input = el("input", { type: "number", min: "0", step: "1000", placeholder: "без лимита", value: u[field] ?? "" });
+function limitField(u, field, label, step = 1000) {
+  const input = el("input", { type: "number", min: "0", step: String(step), placeholder: "без лимита", value: u[field] ?? "" });
   input.addEventListener("change", () => {
     const v = input.value.trim();
     patch(u, v === "" ? { [`clear_${field}`]: true } : { [field]: Number(v) });
@@ -446,9 +449,13 @@ function syncUsers(users, forceRender = false) {
       if (!ref) continue;
       Object.assign(ref.user, u);
       applyPresence(ref.presenceEl, u);
-      const [u5, uw] = usageTexts(u.usage);
+      const [u5, uw, uImg] = usageTexts(u.usage);
       ref.u5El.textContent = u5;
       ref.uwEl.textContent = uw;
+      if (ref.uImgEl) {
+        ref.uImgEl.textContent = uImg;
+        ref.uImgEl.classList.toggle("hidden", !uImg);
+      }
       ref.chatBtnText.textContent = `Чаты (${u.chat_count || 0})`;
       const st = u.ban_status || "active";
       const isBanned = st !== "active";
@@ -499,9 +506,10 @@ function renderUsers(users, openSet = null) {
       const statusBadge = !self ? el("span", { class: `status-tag ${stCls}`, text: stLabel }) : null;
       const presenceEl = el("span", { class: "user-presence" });
       applyPresence(presenceEl, u);
-      const [u5Text, uwText] = usageTexts(u.usage);
+      const [u5Text, uwText, uImgText] = usageTexts(u.usage);
       const u5El = el("span", { text: u5Text });
       const uwEl = el("span", { text: uwText });
+      const uImgEl = el("span", { class: uImgText ? "" : "hidden", text: uImgText });
 
       // выборочный тумблер доступа к ИИ без бана (как глобальный "Разрешить ИИ гостям", но на одного человека)
       let aiToggleRow = null;
@@ -584,7 +592,8 @@ function renderUsers(users, openSet = null) {
             "div",
             { class: "user-limits" },
             limitField(u, "limit_5h", "Лимит за 5 ч"),
-            limitField(u, "limit_week", "Лимит за неделю")
+            limitField(u, "limit_week", "Лимит за неделю"),
+            limitField(u, "limit_images_5h", "Картинок за 5 ч", 1)
           ),
           el(
             "div",
@@ -636,7 +645,7 @@ function renderUsers(users, openSet = null) {
         )
       );
 
-      userRefs.set(u.id, { user: u, presenceEl, statusBadge, u5El, uwEl, chatBtnText, aiBox, aiHint, moreDetails });
+      userRefs.set(u.id, { user: u, presenceEl, statusBadge, u5El, uwEl, uImgEl, chatBtnText, aiBox, aiHint, moreDetails });
 
       return el(
         "div",
@@ -654,7 +663,7 @@ function renderUsers(users, openSet = null) {
           ),
           statusBadge
         ),
-        el("div", { class: "user-usage-bar" }, u5El, uwEl),
+        el("div", { class: "user-usage-bar" }, u5El, uwEl, uImgEl),
         aiToggleRow,
         quickActions,
         moreDetails

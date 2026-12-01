@@ -57,6 +57,8 @@ const S = {
   generatingChats: new Set(),
   // синхронная блокировка на время POST /api/chats и до старта стрима - не даёт продублировать сообщение быстрыми тапами
   sending: false,
+  // временная плашка «серверы заняты» во время генерации картинки - снимается при следующей отправке
+  transientBusy: null,
   navSeq: 0,
   viewAbort: null,
   streamingChatId: null,
@@ -513,9 +515,17 @@ async function deleteChat(c) {
   }
 }
 
+function clearTransientBusy() {
+  if (!S.transientBusy) return;
+  S.transientBusy.busyNode?.remove();
+  S.transientBusy.userNode?.remove();
+  S.transientBusy = null;
+}
+
 export function newChat(focus = true) {
   // смена чата не прерывает фоновую генерацию в прошлом чате
   S.navSeq++;
+  clearTransientBusy();
   detachViewStream();
   S.chatId = null;
   S.messages = [];
@@ -532,6 +542,7 @@ async function openChat(id, showChatMode = true) {
   if (S.chatId === id && S.streamingChatId === id) return;
   // отключаемся только от просмотра старого стрима, но не останавливаем модель
   S.navSeq++;
+  clearTransientBusy();
   detachViewStream();
   S.chatId = id;
   renderList();
@@ -558,6 +569,7 @@ async function openChat(id, showChatMode = true) {
 
 // ---------------- отрисовка ----------------
 function renderMessages(animate = false) {
+  clearTransientBusy();
   const has = S.messages.length > 0;
   E.view?.classList.toggle("is-empty", !has);
   E.empty.classList.toggle("hidden", has);
@@ -751,6 +763,26 @@ function assistantEl(m, idx, animate = false) {
       root.querySelector(".error-box")?.remove();
       root.insertBefore(el("div", { class: "error-box", text }), actions);
     },
+    setServerBusy(text, onRetry) {
+      root.classList.add("is-server-busy");
+      body.replaceChildren(
+        el(
+          "div",
+          { class: "server-busy-card", role: "status" },
+          el("span", { class: "server-busy-ico" }, icon("clock", 18)),
+          el(
+            "div",
+            { class: "server-busy-body" },
+            el("strong", { text: "Серверы временно заняты" }),
+            el("p", { text: text || "Подождите, пожалуйста — сейчас наши серверы заняты. Попробуйте отправить свой запрос позже." })
+          ),
+          onRetry
+            ? el("button", { type: "button", class: "btn small", onclick: onRetry }, icon("refresh", 14), "Повторить")
+            : null
+        )
+      );
+      actions.replaceChildren();
+    },
     setActions(msg, i) {
       const isLast = i === S.messages.length - 1;
       const mInfo = msg.model ? modelById(msg.model) : null;
@@ -898,6 +930,7 @@ async function send(resend) {
 
   // блокируем повторную отправку синхронно до любого await (иначе быстрые тапы на старте нового чата создают дубли)
   S.sending = true;
+  clearTransientBusy();
   syncSend();
   const navToken = S.navSeq;
   let handedOff = false;
@@ -1018,6 +1051,7 @@ async function runStreamView({ chatId, userMsg, userNode = null, startPayload, c
   let finishedOnServer = false;
   let syncNeeded = false;
   let failed = false;
+  let serverBusy = false;
   let receivedServerEvent = false;
   let serverNotFound = false;
   let rolledBack = false;
@@ -1188,6 +1222,38 @@ async function runStreamView({ chatId, userMsg, userNode = null, startPayload, c
         finishedOnServer = true;
         syncNeeded = true;
         break;
+      case "server_busy":
+        receivedServerEvent = true;
+        finishedOnServer = true;
+        serverBusy = true;
+        thinkingActive = false;
+        stopThinkTimer();
+        S.onDraining(false);
+        if (!startPayload?.reuse_last_user && userMsg && S.messages[S.messages.length - 1] === userMsg) {
+          S.messages.pop();
+        }
+        if (!S.messages.length) {
+          const curChat = S.chats.find((x) => x.id === chatId);
+          if (curChat) {
+            curChat.title = "Новый чат";
+            renderList();
+            syncTitle();
+          }
+        }
+        S.transientBusy = { userNode: startPayload?.reuse_last_user ? null : userNode, busyNode: view.root };
+        view.setStatus("");
+        view.setServerBusy(
+          ev.message || "Подождите, пожалуйста — сейчас наши серверы заняты. Попробуйте отправить свой запрос позже.",
+          userMsg
+            ? () => send({
+                content: userMsg.content,
+                attachments: userMsg.attachments || [],
+                reuse: Boolean(startPayload?.reuse_last_user),
+                mode: startPayload?.regen_mode || undefined,
+              })
+            : null
+        );
+        break;
       case "error":
         receivedServerEvent = true;
         finishedOnServer = true;
@@ -1286,6 +1352,9 @@ async function runStreamView({ chatId, userMsg, userNode = null, startPayload, c
 
     if (syncNeeded) {
       await reloadQuiet(chatId);
+    } else if (serverBusy) {
+      markLast();
+      scrollDown(true);
     } else if (finishedOnServer) {
       paintNow();
       if (asst.content.trim() || asst.tools.length) {

@@ -352,12 +352,23 @@
       <!-- ===== Картинки ===== -->
       <section class="view view-image hidden" data-view="image">
         <div class="page wide">
+          <div class="card img-forge-bar hidden" id="img-forge-bar" data-admin>
+            <div class="img-forge-meta">
+              <div class="img-forge-head">
+                <strong>Forge API</strong>
+                <span class="status-tag" id="img-forge-state">Выключен</span>
+              </div>
+              <p class="hint" id="img-guides-hint">Скрытый запуск без браузера · прогревает модель и освобождает VRAM для Qwen</p>
+            </div>
+            <button type="button" class="btn" id="btn-img-warmup"><span data-icon="bolt" data-size="16"></span><span>Прогреть</span></button>
+          </div>
           <div class="image-layout">
             <form id="img-form" class="card img-form">
+              <div id="img-quota-chip" class="img-quota-chip hidden" role="status"></div>
               <label class="field">Что нарисовать
                 <textarea id="img-request" rows="4" placeholder="Девушка-киберпанк на крыше под неоновым дождём, кинематографичный свет…"></textarea>
               </label>
-              <p class="hint">Пиши своими словами, можно с настройками: «1024 на 1024», «cfg 7». Модель сама соберёт промпт.</p>
+              <p class="hint" id="img-form-hint">Пиши своими словами, можно с настройками: «1024 на 1024», «cfg 7». Модель сама соберёт промпт по инструкции.</p>
 
               <label class="field">Модель
                 <select id="img-model"></select>
@@ -391,8 +402,8 @@
                   </div>
                   <label class="field"><span>Seed <span class="muted">· пусто = случайный</span></span><input id="img-seed" type="number" inputmode="numeric" placeholder="-1"></label>
                   <label class="switch"><input type="checkbox" id="img-adetailer" checked><span></span>ADetailer: исправлять лица</label>
-                  <label class="switch"><input type="checkbox" id="img-direct"><span></span>Мой промпт как есть, без ИИ</label>
-                  <label class="field"><span>Негативный промпт <span class="muted">· для прямого режима</span></span>
+                  <label class="switch" data-admin><input type="checkbox" id="img-direct"><span></span>Мой промпт как есть, без ИИ</label>
+                  <label class="field" data-admin><span>Негативный промпт <span class="muted">· для прямого режима</span></span>
                     <textarea id="img-neg" rows="2" placeholder="blurry, lowres, bad anatomy…"></textarea>
                   </label>
                 </div>
@@ -403,6 +414,11 @@
               <div id="img-status" class="progress-box hidden">
                 <div class="progress"><div id="img-progress-bar"></div></div>
                 <div id="img-status-text" class="hint"></div>
+              </div>
+
+              <div id="img-error-box" class="img-error-box hidden" role="alert">
+                <p id="img-error-text"></p>
+                <button type="button" class="btn small primary" id="btn-img-retry"><span data-icon="refresh" data-size="14"></span><span>Перегенерировать</span></button>
               </div>
             </form>
 

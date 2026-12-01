@@ -1,19 +1,39 @@
-// Режим «Картинки»: Qwen собирает промпт -> языковая модель выгружается -> Forge рисует -> модель возвращается.
-import { api, stream, fileUrl } from "./api.js";
-import { $, $$, el, icon, setIcon, toast, lightbox, copyText } from "./ui.js";
+// Режим «Картинки»: прогрев Forge (админ), Qwen + локальные .md гайды -> фоновая генерация Forge с автопереподключением и ретраем.
+import { api, stream, streamGet, fileUrl, resolveApiBase } from "./api.js";
+import { $, $$, el, icon, setIcon, toast, lightbox, copyText, copyImage, openImageEditor, fmtReset } from "./ui.js";
 
 let checkpoints = [];
 let gallery = [];
+let isAdmin = false;
+let lastUsage = null;
 let controller = null;
+let activeJobId = null;
+let activeKind = null; // "generate" | "warmup"
+let lastFailedKind = null;
 let onUsage = () => {};
 
-const STAGE_PCT = { prompting: 8, unloading_llm: 16, starting_forge: 24, loading_sd: 34, generating: 40, unloading_sd: 96 };
+const STAGE_PCT = {
+  prompting: 8,
+  unloading_llm: 16,
+  starting_forge: 26,
+  loading_sd: 38,
+  generating: 44,
+  unloading_sd: 92,
+  reloading_llm: 95,
+  closing_forge: 90,
+};
+
+function genJobId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export function initImage(opts) {
   onUsage = opts.onUsage || (() => {});
   $("#img-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    controller ? controller.abort() : start();
+    if (controller && activeKind === "generate") cancelActive();
+    else if (!controller) start();
   });
   $("#img-request").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("#img-form").requestSubmit();
@@ -21,6 +41,24 @@ export function initImage(opts) {
   $("#img-model").addEventListener("change", applyDefaults);
   for (const b of $$("#img-ratio button")) b.addEventListener("click", () => setSize(...b.dataset.size.split("x").map(Number)));
   for (const id of ["#img-width", "#img-height"]) $(id).addEventListener("change", syncRatio);
+
+  $("#btn-img-warmup")?.addEventListener("click", () => {
+    if (controller) return;
+    startWarmup();
+  });
+  $("#btn-img-retry")?.addEventListener("click", () => {
+    if (controller) return;
+    if (lastFailedKind === "warmup") startWarmup();
+    else start();
+  });
+
+  // если телефон свернули во время генерации Forge — возвращаемся в поток и подхватываем готовую картинку
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && activeJobId && !controller) attachActiveJob(activeJobId, activeKind || "generate");
+  });
+  window.addEventListener("online", () => {
+    if (activeJobId && !controller) attachActiveJob(activeJobId, activeKind || "generate");
+  });
 }
 
 function setSize(w, h) {
@@ -34,19 +72,80 @@ function syncRatio() {
   for (const b of $$("#img-ratio button")) b.setAttribute("aria-pressed", String(b.dataset.size === cur));
 }
 
+function paintForgeBar(info) {
+  const tag = $("#img-forge-state");
+  if (tag) {
+    if (info.forge_online && info.forge_warmed) {
+      tag.textContent = "Прогрет · модель выгружена";
+      tag.className = "status-tag ok";
+    } else if (info.forge_online) {
+      tag.textContent = "Запущен (API)";
+      tag.className = "status-tag ok";
+    } else {
+      tag.textContent = "Выключен";
+      tag.className = "status-tag";
+    }
+  }
+  const hint = $("#img-guides-hint");
+  if (hint && checkpoints.length) {
+    const withGuide = checkpoints.filter((c) => c.guide_file);
+    const loaded = withGuide.filter((c) => c.guide_loaded).length;
+    const filesText = withGuide.map((c) => `${c.guide_file}${c.guide_loaded ? " ✓" : ""}`).join(", ");
+    hint.textContent = withGuide.length
+      ? `Инструкции .md (${loaded}/${withGuide.length}): ${filesText}`
+      : "Скрытый запуск Forge без браузера · прогревает модель и освобождает VRAM для Qwen";
+  }
+}
+
+function paintQuotaChip(usage) {
+  lastUsage = usage || lastUsage;
+  const chip = $("#img-quota-chip");
+  if (!chip) return;
+  if (isAdmin || !lastUsage || lastUsage.limit_images_5h == null) {
+    chip.classList.add("hidden");
+    return;
+  }
+  const used = lastUsage.used_img_5h || 0;
+  const lim = lastUsage.limit_images_5h;
+  const blocked = Boolean(lastUsage.img_blocked);
+  const reset = lastUsage.reset_img_5h ? ` · сброс ${fmtReset(lastUsage.reset_img_5h, false)}` : "";
+  chip.className = `img-quota-chip${blocked ? " full" : ""}`;
+  chip.textContent = blocked
+    ? `Лимит картинок исчерпан (${used} / ${lim})${reset}`
+    : `Картинок за 5 ч: ${used} / ${lim}${reset}`;
+}
+
 export async function loadImageMode() {
   try {
     const info = await api("/api/image/info");
+    isAdmin = Boolean(info.is_admin);
     checkpoints = info.checkpoints || [];
     gallery = info.gallery || [];
     const sel = $("#img-model");
     const cur = sel.value;
     sel.replaceChildren(...checkpoints.map((c) => el("option", { value: c.filename, text: c.label })));
-    if (!checkpoints.length) sel.append(el("option", { value: "", text: "Нет моделей в D:\\Forge\\…\\Stable-diffusion" }));
+    if (!checkpoints.length) {
+      sel.append(el("option", { value: "", text: isAdmin ? "Нет моделей в D:\\Forge\\…\\Stable-diffusion" : "Нет доступных моделей" }));
+    }
     if (cur && checkpoints.some((c) => c.filename === cur)) sel.value = cur;
     else applyDefaults();
+    const formHint = $("#img-form-hint");
+    if (formHint) {
+      formHint.textContent = isAdmin
+        ? "Пиши своими словами, можно с настройками: «1024 на 1024», «cfg 7». Модель сама соберёт промпт по инструкции."
+        : "Опиши своими словами, что хочешь увидеть — мы подберём стиль и детали автоматически.";
+    }
+    if (!isAdmin) $("#img-plan")?.classList.add("hidden");
+    paintForgeBar(info);
+    paintQuotaChip(info.usage);
+    if (info.usage) onUsage(info.usage);
     renderGallery();
     if (gallery.length && !$("#img-hero img")) showHero(gallery[0]);
+
+    // если на сервере уже идёт генерация или прогрев — сразу цепляемся к потоку
+    if (info.active_job && !controller) {
+      attachActiveJob(info.active_job.job_id, info.active_job.kind || "generate");
+    }
   } catch (e) {
     toast(e.message, true);
   }
@@ -70,32 +169,224 @@ function setSelect(sel, value) {
   s.value = value;
 }
 
-function setBusy(busy, text = "") {
+function clearError() {
+  $("#img-error-box")?.classList.add("hidden");
+  const t = $("#img-error-text");
+  if (t) t.textContent = "";
+}
+
+function showError(message, kind = "generate", canRetry = true) {
+  lastFailedKind = kind;
+  const box = $("#img-error-box");
+  const txt = $("#img-error-text");
+  const btn = $("#btn-img-retry");
+  if (txt) txt.textContent = message || "Ошибка Forge. Можно попробовать снова.";
+  if (btn) {
+    btn.classList.toggle("hidden", !canRetry);
+    const label = btn.querySelector("span:last-child");
+    if (label) label.textContent = kind === "warmup" ? "Повторить прогрев" : "Перегенерировать";
+  }
+  box?.classList.remove("hidden");
+}
+
+function setBusy(busy, text = "", kind = "generate") {
   const btn = $("#img-submit");
-  btn.lastChild.textContent = busy ? "Отменить" : "Сгенерировать";
-  setIcon(btn, busy ? "close" : "sparkles");
-  btn.classList.toggle("primary", !busy);
+  const warmBtn = $("#btn-img-warmup");
+  const isGenBusy = busy && kind === "generate";
+  btn.lastChild.textContent = isGenBusy ? "Отменить" : "Сгенерировать";
+  setIcon(btn, isGenBusy ? "close" : "sparkles");
+  btn.classList.toggle("primary", !isGenBusy);
+  btn.disabled = busy && kind !== "generate";
+  if (warmBtn) {
+    warmBtn.disabled = busy;
+    const lbl = warmBtn.querySelector("span:last-child");
+    if (lbl) lbl.textContent = busy && kind === "warmup" ? "Прогреваю…" : "Прогреть";
+  }
   $("#img-status").classList.toggle("hidden", !busy && !text);
   if (text) $("#img-status-text").textContent = text;
 }
 
 function setProgress(p) {
-  $("#img-progress-bar").style.width = `${p}%`;
+  $("#img-progress-bar").style.width = `${Math.max(0, Math.min(100, p))}%`;
+}
+
+async function cancelActive() {
+  try {
+    await api("/api/image/cancel", { method: "POST" });
+  } catch {}
+  if (controller) controller.abort();
+}
+
+async function runImageFlow({ kind, startRequest }) {
+  clearError();
+  const abort = new AbortController();
+  controller = abort;
+  activeKind = kind;
+  setBusy(true, kind === "warmup" ? "Запускаю прогрев Forge…" : (isAdmin ? "Запускаю…" : "Рисую…"), kind);
+  setProgress(3);
+
+  let finished = false;
+  let succeeded = false;
+  let failedMsg = "";
+  let canRetry = true;
+
+  const onEvent = (ev) => {
+    switch (ev.type) {
+      case "snapshot":
+        if (ev.job_id) activeJobId = ev.job_id;
+        if (ev.kind) activeKind = ev.kind;
+        if (isAdmin && ev.plan) showPlan(ev.plan);
+        if (ev.text || !isAdmin) setBusy(true, isAdmin ? ev.text : "Рисую…", activeKind);
+        if (typeof ev.progress === "number") setProgress(ev.progress);
+        break;
+      case "stage":
+        setBusy(true, isAdmin ? (ev.text || "") : "Рисую…", activeKind);
+        if (typeof ev.progress === "number") setProgress(ev.progress);
+        else if (STAGE_PCT[ev.stage]) setProgress(STAGE_PCT[ev.stage]);
+        break;
+      case "plan":
+        if (isAdmin && ev.plan) showPlan(ev.plan);
+        break;
+      case "progress": {
+        const p = Math.max(0, Math.min(100, ev.progress || 0));
+        setProgress(44 + Math.round(p * 0.46));
+        const label = isAdmin
+          ? `Forge рисует: ${p}%${ev.eta ? ` · осталось ~${Math.round(ev.eta)} с` : ""}`
+          : (p > 0 ? `Рисую: ${p}%` : "Рисую…");
+        setBusy(true, label, activeKind);
+        break;
+      }
+      case "done":
+        finished = true;
+        succeeded = true;
+        activeJobId = null;
+        setProgress(100);
+        if (ev.usage) {
+          paintQuotaChip(ev.usage);
+          onUsage(ev.usage);
+        }
+        if (ev.record) {
+          gallery = [ev.record, ...gallery.filter((x) => x.id !== ev.record.id)];
+          showHero(ev.record);
+          renderGallery();
+        }
+        if (ev.kind === "warmup") {
+          toast("Forge прогрет, Qwen снова готов");
+        }
+        break;
+      case "idle":
+        finished = true;
+        activeJobId = null;
+        break;
+      case "error":
+        finished = true;
+        activeJobId = null;
+        failedMsg = ev.message || "Ошибка Forge";
+        canRetry = ev.can_retry !== false;
+        showError(failedMsg, activeKind, canRetry);
+        toast(failedMsg, true);
+        break;
+    }
+  };
+
+  try {
+    try {
+      await startRequest(onEvent, abort.signal);
+    } catch (err) {
+      if (err.name === "AbortError" || err.status) throw err;
+      // обрыв сети/туннеля — НЕ отменяем Forge, а переподключаемся к фоновой задаче
+      if (!finished) {
+        await reconnectImageStream(onEvent, abort.signal, () => finished);
+      }
+    }
+    if (!finished && !abort.signal.aborted) {
+      await reconnectImageStream(onEvent, abort.signal, () => finished);
+    }
+  } catch (e) {
+    if (e.name === "AbortError") {
+      toast(kind === "warmup" ? "Прогрев отменён" : "Генерация отменена");
+    } else {
+      failedMsg = e.message || "Нет связи с сервером";
+      showError(failedMsg, kind, e.status !== 429);
+      toast(failedMsg, true);
+    }
+  } finally {
+    if (controller === abort) controller = null;
+    if (finished) activeJobId = null;
+    const doneText = succeeded
+      ? (kind === "warmup"
+          ? "Forge прогрет (модель выгружена), Qwen готов."
+          : (isAdmin ? "Готово. Языковая модель возвращается в память в фоне." : "Готово!"))
+      : "";
+    setBusy(false, doneText, kind);
+    if (succeeded) {
+      setTimeout(() => !controller && $("#img-status").classList.add("hidden"), 4500);
+    }
+    refreshForgeStateQuiet();
+    window.dispatchEvent(new CustomEvent("nh:refresh-status"));
+  }
+}
+
+async function reconnectImageStream(onEvent, signal, isDone) {
+  const delays = [600, 1400, 2600, 4500, 7000];
+  let lastErr = null;
+  for (const ms of delays) {
+    if (signal.aborted || isDone()) return;
+    await new Promise((r) => setTimeout(r, ms));
+    if (signal.aborted || isDone()) return;
+    await resolveApiBase(true).catch(() => {});
+    const q = activeJobId ? `?job_id=${encodeURIComponent(activeJobId)}` : "";
+    try {
+      await streamGet(`/api/image/stream${q}`, onEvent, signal);
+      if (isDone() || signal.aborted) return;
+    } catch (err) {
+      if (err.name === "AbortError" || err.status) throw err;
+      lastErr = err;
+    }
+  }
+  if (lastErr && !isDone() && !signal.aborted) throw lastErr;
+}
+
+async function refreshForgeStateQuiet() {
+  try {
+    const info = await api("/api/image/info");
+    isAdmin = Boolean(info.is_admin);
+    checkpoints = info.checkpoints || checkpoints;
+    paintForgeBar(info);
+    paintQuotaChip(info.usage);
+    if (info.usage) onUsage(info.usage);
+    if (info.gallery?.length && info.gallery[0]?.id !== gallery[0]?.id) {
+      gallery = info.gallery;
+      showHero(gallery[0]);
+      renderGallery();
+    }
+  } catch {}
+}
+
+async function attachActiveJob(jobId, kind) {
+  activeJobId = jobId;
+  await runImageFlow({
+    kind,
+    startRequest: (onEvent, signal) => streamGet(`/api/image/stream?job_id=${encodeURIComponent(jobId)}`, onEvent, signal),
+  });
+}
+
+async function startWarmup() {
+  await runImageFlow({
+    kind: "warmup",
+    startRequest: (onEvent, signal) => stream("/api/image/warmup", {}, onEvent, signal, { retryNetwork: true }),
+  });
 }
 
 async function start() {
   const text = $("#img-request").value.trim();
   if (!text) return toast("Опиши, что нарисовать");
   const seedRaw = $("#img-seed").value.trim();
-  controller = new AbortController();
-  setBusy(true, "Запускаю…");
-  setProgress(3);
-
   const body = {
     request_text: text,
     model: $("#img-model").value,
-    direct_prompt: $("#img-direct").checked,
-    negative_prompt: $("#img-neg").value.trim(),
+    direct_prompt: isAdmin ? Boolean($("#img-direct")?.checked) : false,
+    negative_prompt: isAdmin ? ($("#img-neg")?.value.trim() || "") : "",
     width: Number($("#img-width").value) || 1024,
     height: Number($("#img-height").value) || 1024,
     steps: Number($("#img-steps").value) || 28,
@@ -105,42 +396,13 @@ async function start() {
     clip_skip: 2,
     seed: seedRaw === "" ? -1 : Number(seedRaw),
     adetailer: $("#img-adetailer").checked,
+    client_job_id: genJobId(),
   };
 
-  let ok = false;
-  try {
-    await stream("/api/image/generate", body, (ev) => {
-      if (ev.type === "stage") {
-        setBusy(true, ev.text);
-        if (STAGE_PCT[ev.stage]) setProgress(STAGE_PCT[ev.stage]);
-      } else if (ev.type === "plan") {
-        showPlan(ev.plan);
-      } else if (ev.type === "progress") {
-        const p = Math.max(0, Math.min(100, ev.progress || 0));
-        setProgress(40 + Math.round(p * 0.55));
-        setBusy(true, `Рисую: ${p}%${ev.eta ? ` · осталось ~${Math.round(ev.eta)} с` : ""}`);
-      } else if (ev.type === "done") {
-        ok = true;
-        setProgress(100);
-        if (ev.usage) onUsage(ev.usage);
-        if (ev.record) {
-          gallery.unshift(ev.record);
-          showHero(ev.record);
-          renderGallery();
-        }
-      } else if (ev.type === "error") {
-        toast(ev.message, true);
-      }
-    }, controller.signal);
-  } catch (e) {
-    if (e.name !== "AbortError") toast(e.message, true);
-    else toast("Генерация отменена");
-  } finally {
-    controller = null;
-    setBusy(false, ok ? "Готово. Языковая модель возвращается в память в фоне." : "");
-    if (ok) setTimeout(() => !controller && $("#img-status").classList.add("hidden"), 4000);
-    window.dispatchEvent(new CustomEvent("nh:refresh-status"));
-  }
+  await runImageFlow({
+    kind: "generate",
+    startRequest: (onEvent, signal) => stream("/api/image/generate", body, onEvent, signal, { retryNetwork: true }),
+  });
 }
 
 function showPlan(p) {
@@ -148,12 +410,14 @@ function showPlan(p) {
   $("#img-steps").value = p.steps;
   $("#img-cfg").value = p.cfg_scale;
   setSelect("#img-sampler", p.sampler_name);
+  if (p.scheduler) setSelect("#img-scheduler", p.scheduler);
   if ([...$("#img-model").options].some((o) => o.value === p.model)) $("#img-model").value = p.model;
   $("#img-plan").classList.remove("hidden");
   $("#img-plan-expl").textContent = p.explanation || "";
   $("#img-plan-pos").textContent = p.prompt;
   $("#img-plan-neg").textContent = p.negative_prompt ? `Негатив: ${p.negative_prompt}` : "";
-  $("#img-plan-meta").textContent = `${p.width}×${p.height} · ${p.steps} шагов · CFG ${p.cfg_scale} · ${p.sampler_name}`;
+  const guideTag = p.guide_file ? (p.guide_from_file ? ` · гайд ${p.guide_file}` : " · базовый гайд") : "";
+  $("#img-plan-meta").textContent = `${p.width}×${p.height} · ${p.steps} шагов · CFG ${p.cfg_scale} · ${p.sampler_name}${guideTag}`;
 }
 
 async function showHero(rec) {
@@ -164,17 +428,29 @@ async function showHero(rec) {
   } catch {
     return;
   }
-  const img = el("img", { alt: rec.prompt, src: u, onclick: () => lightbox(u) });
+  const dlName = `image_${rec.seed || rec.id}.png`;
+  const modelName = rec.model_label || (rec.model || "").replace(/\.safetensors$/, "");
+  const metaText = isAdmin
+    ? `${modelName} · ${rec.width}×${rec.height} · ${rec.steps} шагов · CFG ${rec.cfg_scale} · seed ${rec.seed}`
+    : `${modelName} · ${rec.width}×${rec.height}`;
+  const img = el("img", {
+    alt: rec.prompt || "",
+    src: u,
+    onclick: () => lightbox(u, { alt: rec.prompt || "", downloadName: dlName }),
+  });
   const meta = el(
     "div",
     { class: "hero-meta" },
-    el("div", { class: "small muted", text: `${rec.model.replace(/\.safetensors$/, "")} · ${rec.width}×${rec.height} · ${rec.steps} шагов · CFG ${rec.cfg_scale} · seed ${rec.seed}` }),
+    el("div", { class: "small muted", text: metaText }),
     el(
       "div",
       { class: "row wrap" },
-      el("a", { class: "btn", href: u, download: `neurohub_${rec.seed}.png` }, icon("download", 15), "Скачать"),
-      el("button", { class: "btn", type: "button", onclick: () => { $("#img-seed").value = rec.seed; toast(`Seed ${rec.seed} подставлен`); } }, icon("lock", 15), "Этот seed"),
-      el("button", { class: "btn", type: "button", onclick: () => copyText(rec.prompt, "Промпт скопирован") }, icon("copy", 15), "Промпт")
+      el("button", { class: "btn", type: "button", onclick: () => copyImage(u) }, icon("copy", 15), "Копировать"),
+      el("button", { class: "btn", type: "button", onclick: () => openImageEditor(u, { downloadName: dlName }) }, icon("pen", 15), "Рисовать"),
+      el("button", { class: "btn", type: "button", onclick: () => lightbox(u, { alt: rec.prompt || "", downloadName: dlName }) }, icon("zoomIn", 15), "Приблизить"),
+      el("a", { class: "btn", href: u, download: dlName }, icon("download", 15), "Скачать"),
+      isAdmin ? el("button", { class: "btn", type: "button", onclick: () => { $("#img-seed").value = rec.seed; toast(`Seed ${rec.seed} подставлен`); } }, icon("lock", 15), "Этот seed") : null,
+      isAdmin && rec.prompt ? el("button", { class: "btn", type: "button", onclick: () => copyText(rec.prompt, "Промпт скопирован") }, icon("copy", 15), "Промпт") : null
     )
   );
   box.replaceChildren(img, meta);
