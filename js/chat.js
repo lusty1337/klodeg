@@ -403,6 +403,17 @@ function syncTitle() {
   }
 }
 
+function applyChatTitle(chatId, title) {
+  const clean = (title || "").trim();
+  if (!clean) return;
+  const c = S.chats.find((x) => x.id === chatId);
+  if (c && c.title !== clean) {
+    c.title = clean;
+    renderList();
+    if (S.chatId === chatId) syncTitle();
+  }
+}
+
 function detachViewStream() {
   // отключаем только локальный читатель SSE - серверная задача продолжает генерировать в фоне
   if (S.viewAbort) {
@@ -418,6 +429,7 @@ async function resyncVisibleChat() {
   if (E.view.classList.contains("hidden")) return;
   try {
     const data = await api(`/api/chats/${S.chatId}`);
+    if (data.chat?.title) applyChatTitle(S.chatId, data.chat.title);
     if (data.generating) {
       S.generatingChats.add(S.chatId);
       S.messages = data.messages;
@@ -567,6 +579,7 @@ async function openChat(id, showChatMode = true) {
   try {
     const data = await api(`/api/chats/${id}`);
     if (S.chatId !== id) return;
+    if (data.chat?.title) applyChatTitle(id, data.chat.title);
     S.messages = data.messages;
     renderMessages(true);
     if (data.generating) {
@@ -964,12 +977,6 @@ async function send(resend) {
       S.chatId = chat.id;
     }
 
-    const curChat = S.chats.find((x) => x.id === S.chatId);
-    if (curChat && curChat.title === "Новый чат" && !resend?.reuse) {
-      // сразу показываем заголовок чата в сайдбаре, чтобы при переключении чата не висело "Новый чат"
-      curChat.title = (content || (atts[0]?.name ?? "Чат")).replace(/\n/g, " ").slice(0, 60);
-      renderList();
-    }
     if (!resend) {
       E.input.value = "";
       autosize();
@@ -1131,6 +1138,7 @@ async function runStreamView({ chatId, userMsg, userNode = null, startPayload, c
         receivedServerEvent = true;
         serverNotFound = false;
         if (userMsg && ev.user_message_id) userMsg.id = ev.user_message_id;
+        if (ev.title) applyChatTitle(chatId, ev.title);
         view.setStatus(ev.status || "");
         asst.content = ev.content || "";
         asst.reasoning = S.isAdmin ? (ev.reasoning || "") : "";
@@ -1153,6 +1161,10 @@ async function runStreamView({ chatId, userMsg, userNode = null, startPayload, c
       case "status":
         receivedServerEvent = true;
         view.setStatus(ev.text || "");
+        break;
+      case "title":
+        receivedServerEvent = true;
+        applyChatTitle(ev.chat_id || chatId, ev.title);
         break;
       case "usage_live":
         if (ev.usage) S.onUsage(ev.usage, { live: true });
@@ -1437,7 +1449,6 @@ async function reloadQuiet(chatId) {
 }
 
 async function refreshTitle(chatId) {
-  const c = S.chats.find((x) => x.id === chatId);
   try {
     S.chats = await api("/api/chats");
     for (const row of S.chats) {
@@ -1445,7 +1456,7 @@ async function refreshTitle(chatId) {
       else S.generatingChats.delete(row.id);
     }
     renderList();
-    if (!c || c.title === "Новый чат") syncTitle();
+    if (S.chatId === chatId) syncTitle();
   } catch {}
 }
 
