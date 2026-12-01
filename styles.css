@@ -1041,8 +1041,14 @@ dialog.sheet.settings-sheet { width: min(760px, calc(100% - 32px)); }
   display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
   padding: 14px 18px; margin-bottom: 16px;
 }
-.img-forge-meta { display: grid; gap: 4px; min-width: 0; }
+.img-forge-meta { display: grid; gap: 4px; min-width: 0; flex: 1; }
 .img-forge-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.img-forge-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.img-forge-active-hint { color: var(--accent); font-weight: 500; overflow-wrap: anywhere; }
+.admin-forge-active {
+  display: grid; gap: 12px;
+  border-color: color-mix(in oklch, var(--accent) 38%, var(--border));
+}
 .img-error-box {
   display: grid; gap: 10px; padding: 12px 14px;
   border-radius: var(--r-m); border: 1px solid color-mix(in oklch, var(--danger) 40%, transparent);
@@ -1076,7 +1082,7 @@ dialog.sheet.settings-sheet { width: min(760px, calc(100% - 32px)); }
 .plan { display: grid; gap: 8px; }
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
 .gal-card { padding: 0; border: 0; border-radius: var(--r-m); overflow: hidden; aspect-ratio: 1; background: var(--surface-2); }
-.gal-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gal-card img { width: 100%; height: 100%; object-fit: cover; display: block; -webkit-touch-callout: none; user-select: none; }
 
 /* ================= звонок ================= */
 .voice-page { gap: 16px; }
@@ -1263,7 +1269,53 @@ dialog.sheet.settings-sheet { width: min(760px, calc(100% - 32px)); }
 dialog.sheet.wide-sheet { width: min(940px, calc(100% - 32px)); height: min(760px, calc(var(--vh, 100dvh) - 48px)); }
 .inspector-wrap { display: flex; flex-direction: column; height: 100%; max-height: inherit; }
 .inspector-head-title { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
-.inspector-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); border-top: 1px solid var(--border); margin-top: 12px; }
+.insp-tabs {
+  display: flex; align-items: center; gap: 6px; padding: 8px 20px 10px;
+  border-bottom: 1px solid var(--border); flex-shrink: 0;
+}
+.insp-tab-btn {
+  display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 13px;
+  border: 1px solid transparent; border-radius: var(--r-s); background: transparent;
+  color: var(--text-2); font-size: 13.5px; font-weight: 500;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.insp-tab-btn:hover { background: var(--surface-2); color: var(--text); }
+.insp-tab-btn[aria-selected="true"] {
+  background: var(--surface-3); color: var(--text); border-color: var(--border);
+}
+.insp-tab-count {
+  font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.inspector-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px minmax(0, 1fr); }
+.insp-images-panel {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px;
+  display: flex; flex-direction: column; gap: 16px; overscroll-behavior: contain;
+}
+.insp-img-live {
+  display: grid; gap: 10px; padding: 14px 16px; border-radius: var(--r-m);
+  background: var(--surface-2); border: 1px solid color-mix(in oklch, var(--accent) 42%, var(--border));
+}
+.insp-img-live-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.insp-img-live-title { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--text); }
+.insp-img-live-req { margin: 0; font-size: 13.5px; color: var(--text-2); overflow-wrap: anywhere; }
+.insp-images-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; align-items: start;
+}
+.insp-img-card {
+  display: grid; gap: 10px; padding: 12px; border-radius: var(--r-m);
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.insp-img-thumb-btn {
+  display: block; width: 100%; padding: 0; border: 0; border-radius: var(--r-s);
+  overflow: hidden; background: var(--bg-2); cursor: zoom-in;
+}
+.insp-img-thumb-btn img {
+  display: block; width: 100%; height: 220px; object-fit: contain; background: var(--bg-2);
+}
+.insp-img-req { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.insp-img-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.insp-img-card details.more { margin-top: 2px; }
+.insp-img-card details.more p { margin: 0; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .inspector-list { overflow-y: auto; border-right: 1px solid var(--border); padding: 10px; display: flex; flex-direction: column; gap: 4px; background: var(--bg-2); }
 .insp-chat-btn {
   display: grid; gap: 3px; padding: 10px 12px; border: 0; border-radius: var(--r-s);
@@ -1678,6 +1730,9 @@ dialog.sheet form { display: flex; flex-direction: column; max-height: inherit; 
   .insp-mobile-bar.only-mobile:not(.hidden) { display: flex !important; align-items: center; gap: 8px; }
   #insp-back { flex-shrink: 0; padding: 0 8px 0 4px; height: 34px; font-size: 14px; }
   .inspector-thread { padding: 12px 14px calc(18px + var(--safe-b)); gap: 12px; }
+  .insp-tabs { padding: 8px 12px; }
+  .insp-images-panel { padding: 12px 14px calc(18px + var(--safe-b)); gap: 12px; }
+  .insp-images-grid { grid-template-columns: minmax(0, 1fr); }
 
   /* диалоги снизу, как в приложениях; над клавиатурой, если она открыта */
   dialog.sheet, dialog.sheet.small-sheet {

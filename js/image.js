@@ -46,10 +46,20 @@ export function initImage(opts) {
     if (controller) return;
     startWarmup();
   });
+  $("#btn-img-cancel-any")?.addEventListener("click", () => cancelAnyAsAdmin());
   $("#btn-img-retry")?.addEventListener("click", () => {
     if (controller) return;
     if (lastFailedKind === "warmup") startWarmup();
     else start();
+  });
+
+  // админский статус-бар обновляется вживую по /api/status, даже если картинку запустил другой пользователь
+  window.addEventListener("nh:status", (ev) => {
+    const job = ev.detail?.active_image_job || null;
+    paintActiveJobBanner(job);
+    if (isAdmin && job && !controller && !$(".view-image")?.classList.contains("hidden")) {
+      attachActiveJob(job.job_id, job.kind || "generate");
+    }
   });
 
   // если телефон свернули во время генерации Forge — возвращаемся в поток и подхватываем готовую картинку
@@ -94,6 +104,43 @@ function paintForgeBar(info) {
     hint.textContent = withGuide.length
       ? `Инструкции .md (${loaded}/${withGuide.length}): ${filesText}`
       : "Скрытый запуск Forge без браузера · прогревает модель и освобождает VRAM для Qwen";
+  }
+  paintActiveJobBanner(info.active_job || null);
+}
+
+function paintActiveJobBanner(job) {
+  const cancelBtn = $("#btn-img-cancel-any");
+  const activeHint = $("#img-forge-active-hint");
+  if (!cancelBtn || !activeHint) return;
+  const active = Boolean(isAdmin && job && !job.finished);
+  cancelBtn.classList.toggle("hidden", !active);
+  if (!active) {
+    activeHint.classList.add("hidden");
+    activeHint.textContent = "";
+    return;
+  }
+  const who = job.username ? ` · ${job.username}` : "";
+  const pct = typeof job.progress === "number" ? ` · ${job.progress}%` : "";
+  const req = job.request_text ? ` — «${job.request_text.slice(0, 90)}${job.request_text.length > 90 ? "…" : ""}»` : "";
+  activeHint.textContent = job.kind === "warmup"
+    ? `Идёт прогрев Forge${who}${pct}`
+    : `Сейчас генерируется картинка${who}${pct}${req}`;
+  activeHint.classList.remove("hidden");
+}
+
+async function cancelAnyAsAdmin() {
+  const btn = $("#btn-img-cancel-any");
+  if (btn) btn.disabled = true;
+  try {
+    await api("/api/image/cancel", { method: "POST", body: { force: false } });
+    if (controller) controller.abort();
+    toast("Запрос на отмену генерации отправлен");
+    paintActiveJobBanner(null);
+    window.dispatchEvent(new CustomEvent("nh:refresh-status"));
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -236,6 +283,7 @@ async function runImageFlow({ kind, startRequest }) {
         if (ev.job_id) activeJobId = ev.job_id;
         if (ev.kind) activeKind = ev.kind;
         if (isAdmin && ev.plan) showPlan(ev.plan);
+        if (isAdmin) paintActiveJobBanner(ev);
         if (ev.text || !isAdmin) setBusy(true, isAdmin ? ev.text : "Рисую…", activeKind);
         if (typeof ev.progress === "number") setProgress(ev.progress);
         break;
@@ -260,6 +308,7 @@ async function runImageFlow({ kind, startRequest }) {
         finished = true;
         succeeded = true;
         activeJobId = null;
+        paintActiveJobBanner(null);
         setProgress(100);
         if (ev.usage) {
           paintQuotaChip(ev.usage);
@@ -277,10 +326,12 @@ async function runImageFlow({ kind, startRequest }) {
       case "idle":
         finished = true;
         activeJobId = null;
+        paintActiveJobBanner(null);
         break;
       case "error":
         finished = true;
         activeJobId = null;
+        paintActiveJobBanner(null);
         failedMsg = ev.message || "Ошибка Forge";
         canRetry = ev.can_retry !== false;
         showError(failedMsg, activeKind, canRetry);

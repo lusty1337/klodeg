@@ -20,8 +20,13 @@ let userRefs = new Map();
 let inspUser = null;
 let inspChatId = null;
 let inspChats = [];
+let inspImages = [];
+let inspActiveImage = null;
+let inspTab = "chats";
 let lastInspListKey = "";
 let lastInspThreadKey = "";
+let lastInspImagesKey = "";
+let lastInspLiveImgKey = "";
 
 const LLM_STATE = {
   ready: ["on", "Работает"],
@@ -42,6 +47,12 @@ export function initAdmin(opts) {
   $("#btn-add-user").addEventListener("click", addUser);
   $("#btn-llm-refresh").addEventListener("click", loadLlm);
   $("#btn-llm-bench")?.addEventListener("click", runLlmBench);
+  $("#btn-admin-cancel-img")?.addEventListener("click", () => cancelActiveImageJob($("#btn-admin-cancel-img")));
+  window.addEventListener("nh:status", (ev) => {
+    renderAdminActiveImage(ev.detail?.active_image_job || null);
+  });
+  $("#insp-tab-chats")?.addEventListener("click", () => switchInspTab("chats"));
+  $("#insp-tab-images")?.addEventListener("click", () => switchInspTab("images"));
   $("#btn-llm-start").addEventListener("click", async () => {
     $("#btn-llm-start").disabled = true;
     try {
@@ -93,8 +104,51 @@ export function initAdmin(opts) {
 }
 
 function presenceText(u) {
-  if (u.online) return u.generating ? "Онлайн · печатает…" : "Онлайн";
+  if (u.online) {
+    if (u.image_generating) return "Онлайн · рисует картинку…";
+    return u.generating ? "Онлайн · печатает…" : "Онлайн";
+  }
   return u.last_seen ? `Был(а): ${fmtLastSeen(u.last_seen)}` : "Ещё не заходил";
+}
+
+function renderAdminActiveImage(job) {
+  const card = $("#admin-forge-active-card");
+  if (!card) return;
+  const active = Boolean(job && !job.finished);
+  card.classList.toggle("hidden", !active);
+  if (!active) return;
+  const who = job.username ? ` · ${job.username}` : "";
+  $("#admin-forge-active-title").textContent = job.kind === "warmup"
+    ? `Прогрев Forge${who}`
+    : `Генерация картинки${who}`;
+  const req = job.request_text ? `«${job.request_text.slice(0, 140)}${job.request_text.length > 140 ? "…" : ""}»` : (job.text || "Выполняется…");
+  $("#admin-forge-active-prompt").textContent = job.text && job.request_text ? `${job.text} · ${req}` : req;
+  const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
+  $("#admin-forge-active-pct").textContent = `${pct}%`;
+  $("#admin-forge-active-bar").style.width = `${pct}%`;
+}
+
+async function cancelActiveImageJob(btn = null) {
+  if (btn) btn.disabled = true;
+  try {
+    await api("/api/image/cancel", { method: "POST", body: { force: false } });
+    toast("Отменяю генерацию картинки…");
+    renderAdminActiveImage(null);
+    window.dispatchEvent(new CustomEvent("nh:refresh-status"));
+    if (inspUser && $("#chats-dialog")?.open) {
+      setTimeout(() => refreshInspQuiet(false), 600);
+    }
+    setTimeout(() => {
+      if (me && !$(".view-admin").classList.contains("hidden")) {
+        loadLlm();
+        refreshAdminQuiet();
+      }
+    }, 800);
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function applyPresence(node, u) {
@@ -205,6 +259,7 @@ async function loadLlm() {
     llmReady = d.state === "ready" && !d.paused;
     llmState = d.state;
     renderLlmProfiles(d);
+    renderAdminActiveImage(d.active_image_job || null);
     const benchBtn = $("#btn-llm-bench");
     if (benchBtn) benchBtn.disabled = benchBusy || !llmReady;
     return d.state;
@@ -440,6 +495,11 @@ function limitField(u, field, label, step = 1000) {
   return el("label", { class: "field" }, label, input);
 }
 
+function chatsBtnLabel(u) {
+  const ch = `Чаты (${u.chat_count || 0})`;
+  return u.image_count ? `${ch} · Картинки (${u.image_count})` : ch;
+}
+
 function syncUsers(users, forceRender = false) {
   const key = users.map((u) => `${u.id}:${u.role}:${u.ban_status || "active"}:${u.ban_reason || ""}`).join("|");
   if (!forceRender && key === lastUsersKey && userRefs.size === users.length) {
@@ -456,7 +516,7 @@ function syncUsers(users, forceRender = false) {
         ref.uImgEl.textContent = uImg;
         ref.uImgEl.classList.toggle("hidden", !uImg);
       }
-      ref.chatBtnText.textContent = `Чаты (${u.chat_count || 0})`;
+      ref.chatBtnText.textContent = chatsBtnLabel(u);
       const st = u.ban_status || "active";
       const isBanned = st !== "active";
       const aiOff = u.role !== "admin" && Boolean(u.ai_disabled);
@@ -543,7 +603,7 @@ function renderUsers(users, openSet = null) {
         );
       }
 
-      const chatBtnText = el("span", { text: `Чаты (${u.chat_count || 0})` });
+      const chatBtnText = el("span", { text: chatsBtnLabel(u) });
       // быстрые главные действия всегда на виду (на телефоне удобно нажимать одной рукой)
       const quickActions = el(
         "div",
@@ -704,20 +764,140 @@ function updateInspHeader(u) {
   banBtn.textContent = st === "active" ? "Приостановить" : "Отозвать бан";
 }
 
+function switchInspTab(tab) {
+  inspTab = tab === "images" ? "images" : "chats";
+  $("#insp-tab-chats")?.setAttribute("aria-selected", String(inspTab === "chats"));
+  $("#insp-tab-images")?.setAttribute("aria-selected", String(inspTab === "images"));
+  $("#insp-body")?.classList.toggle("hidden", inspTab !== "chats");
+  $("#insp-images-panel")?.classList.toggle("hidden", inspTab !== "images");
+}
+
+function renderInspImages(images, activeImg) {
+  const liveBox = $("#insp-images-live");
+  const grid = $("#insp-images-grid");
+  if (!liveBox || !grid) return;
+
+  const liveKey = activeImg
+    ? `${activeImg.job_id}:${activeImg.stage}:${activeImg.progress}:${activeImg.text || ""}:${activeImg.request_text || ""}`
+    : "NONE";
+  if (liveKey !== lastInspLiveImgKey) {
+    lastInspLiveImgKey = liveKey;
+    if (!activeImg) {
+      liveBox.classList.add("hidden");
+      liveBox.replaceChildren();
+    } else {
+      const pct = Math.max(0, Math.min(100, Number(activeImg.progress) || 0));
+      const cancelBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "btn danger small",
+          onclick: () => cancelActiveImageJob(cancelBtn),
+        },
+        icon("close", 14),
+        el("span", { text: "Отменить генерацию" })
+      );
+      liveBox.classList.remove("hidden");
+      liveBox.replaceChildren(
+        el(
+          "div",
+          { class: "insp-img-live-head" },
+          el(
+            "div",
+            { class: "insp-img-live-title" },
+            el("i", { class: "chat-gen-dot", "aria-hidden": "true" }),
+            el("span", { text: `${activeImg.text || "Генерирует картинку…"} · ${pct}%` })
+          ),
+          cancelBtn
+        ),
+        activeImg.request_text ? el("p", { class: "insp-img-live-req", text: `Запрос: «${activeImg.request_text}»` }) : null,
+        el("div", { class: "progress" }, el("div", { style: `width:${pct}%` }))
+      );
+    }
+  }
+
+  const imgKey = images.length ? images.map((r) => r.id).join("|") : "EMPTY";
+  if (imgKey === lastInspImagesKey) return;
+  lastInspImagesKey = imgKey;
+
+  if (!images.length) {
+    grid.replaceChildren(
+      el("div", { class: "placeholder" }, icon("image", 28), el("p", { text: "Пользователь ещё не генерировал картинки." }))
+    );
+    return;
+  }
+
+  grid.replaceChildren(
+    ...images.map((rec) => {
+      const thumbImg = el("img", { alt: rec.request_text || rec.prompt || "" });
+      fileUrl(rec.id, "?thumb=1").then((u) => { thumbImg.src = u; }).catch(() => {});
+      const dlName = `image_${rec.seed || rec.id}.jpg`;
+      const openFull = async () => {
+        try {
+          const fullUrl = await fileUrl(rec.id, "?preview=1");
+          lightbox(fullUrl, { alt: rec.request_text || rec.prompt || "", downloadName: dlName });
+        } catch (e) {
+          toast(e.message || "Не удалось открыть картинку", true);
+        }
+      };
+      const reqText = (rec.request_text || "").trim();
+      const modelName = rec.model_label || (rec.model || "").replace(/\.safetensors$/, "");
+      const metaLine = [
+        rec.created_at ? fmtDateTime(rec.created_at) : "",
+        modelName,
+        rec.width && rec.height ? `${rec.width}×${rec.height}` : "",
+        rec.steps ? `${rec.steps} шаг.` : "",
+        rec.seed != null ? `seed ${rec.seed}` : "",
+      ].filter(Boolean).join(" · ");
+
+      return el(
+        "div",
+        { class: "insp-img-card" },
+        el("button", { type: "button", class: "insp-img-thumb-btn", title: "Открыть в полном размере", onclick: openFull }, thumbImg),
+        reqText ? el("p", { class: "insp-img-req", text: reqText }) : null,
+        el("div", { class: "insp-img-meta", text: metaLine }),
+        rec.prompt
+          ? el(
+              "details",
+              { class: "more" },
+              el("summary", { text: "Промпт (теги Forge)" }),
+              el(
+                "div",
+                { class: "more-body" },
+                el("p", { class: "mono", text: rec.prompt }),
+                rec.negative_prompt ? el("p", { class: "mono muted", text: `Негатив: ${rec.negative_prompt}` }) : null
+              )
+            )
+          : null
+      );
+    })
+  );
+}
+
 async function openUserChats(user) {
   inspUser = user;
   inspChatId = null;
   inspChats = [];
+  inspImages = [];
+  inspActiveImage = null;
   lastInspListKey = "";
   lastInspThreadKey = "";
+  lastInspImagesKey = "";
+  lastInspLiveImgKey = "";
+  switchInspTab("chats");
   const dlg = $("#chats-dialog");
   $("#insp-title").textContent = `Чаты: ${user.username}`;
+  $("#insp-tab-chats-count").textContent = String(user.chat_count || 0);
+  $("#insp-tab-images-count").textContent = String(user.image_count || 0);
+  $("#insp-tab-images-dot")?.classList.toggle("hidden", !user.image_generating);
   updateInspHeader(user);
 
   $("#insp-body").dataset.mobileStep = "list";
   $("#insp-current-title").textContent = "";
   $("#insp-chat-list").replaceChildren(el("p", { class: "hint", text: "Загрузка чатов…" }));
   $("#insp-thread").replaceChildren(el("div", { class: "placeholder" }, icon("chat", 28), el("p", { text: "Выбери чат слева, чтобы прочитать переписку." })));
+  $("#insp-images-live").classList.add("hidden");
+  $("#insp-images-grid").replaceChildren(el("p", { class: "hint", text: "Загрузка картинок…" }));
   if (!dlg.open) dlg.showModal();
 
   await refreshInspQuiet(false, true);
@@ -736,11 +916,19 @@ async function refreshInspQuiet(manual = false, isInitial = false) {
       updateInspHeader(inspUser);
     }
     inspChats = data.chats || [];
+    inspImages = data.images || [];
+    inspActiveImage = data.active_image || null;
+    $("#insp-tab-chats-count").textContent = String(inspChats.length);
+    $("#insp-tab-images-count").textContent = String(inspImages.length);
+    $("#insp-tab-images-dot")?.classList.toggle("hidden", !inspActiveImage);
+    renderInspImages(inspImages, inspActiveImage);
+
     if (!inspChats.length) {
       if (lastInspListKey !== "EMPTY") {
         lastInspListKey = "EMPTY";
         $("#insp-chat-list").replaceChildren(el("p", { class: "hint", text: "У пользователя пока нет чатов." }));
       }
+      if (manual) toast("Обновлено");
       return;
     }
     // если на ПК чат ещё не выбран (первый вход или пользователь только создал первый чат), открываем верхний
@@ -754,7 +942,7 @@ async function refreshInspQuiet(manual = false, isInitial = false) {
         await loadInspChat(inspChatId, inspChats, { silent: true });
       }
     }
-    if (manual) toast("Чаты обновлены");
+    if (manual) toast("Обновлено");
   } catch (e) {
     if (manual || isInitial) toast(e.message, true);
   } finally {

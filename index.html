@@ -359,8 +359,12 @@
                 <span class="status-tag" id="img-forge-state">Выключен</span>
               </div>
               <p class="hint" id="img-guides-hint">Скрытый запуск без браузера · прогревает модель и освобождает VRAM для Qwen</p>
+              <p class="hint img-forge-active-hint hidden" id="img-forge-active-hint"></p>
             </div>
-            <button type="button" class="btn" id="btn-img-warmup"><span data-icon="bolt" data-size="16"></span><span>Прогреть</span></button>
+            <div class="img-forge-actions">
+              <button type="button" class="btn danger hidden" id="btn-img-cancel-any"><span data-icon="close" data-size="15"></span><span>Отменить генерацию</span></button>
+              <button type="button" class="btn" id="btn-img-warmup"><span data-icon="bolt" data-size="16"></span><span>Прогреть</span></button>
+            </div>
           </div>
           <div class="image-layout">
             <form id="img-form" class="card img-form">
@@ -401,7 +405,7 @@
                     </label>
                   </div>
                   <label class="field"><span>Seed <span class="muted">· пусто = случайный</span></span><input id="img-seed" type="number" inputmode="numeric" placeholder="-1"></label>
-                  <label class="switch"><input type="checkbox" id="img-adetailer" checked><span></span>ADetailer: исправлять лица</label>
+                  <label class="switch"><input type="checkbox" id="img-adetailer"><span></span>ADetailer: исправлять лица</label>
                   <label class="switch" data-admin><input type="checkbox" id="img-direct"><span></span>Мой промпт как есть, без ИИ</label>
                   <label class="field" data-admin><span>Негативный промпт <span class="muted">· для прямого режима</span></span>
                     <textarea id="img-neg" rows="2" placeholder="blurry, lowres, bad anatomy…"></textarea>
@@ -652,6 +656,23 @@
             </details>
           </div>
 
+          <div class="card admin-forge-active hidden" id="admin-forge-active-card">
+            <div class="card-head">
+              <div class="card-title">
+                <span class="card-ico" data-icon="image"></span>
+                <div>
+                  <h3 id="admin-forge-active-title">Идёт генерация картинки</h3>
+                  <p class="hint" id="admin-forge-active-prompt"></p>
+                </div>
+              </div>
+              <span class="status-tag warn" id="admin-forge-active-pct">0%</span>
+            </div>
+            <div class="progress"><div id="admin-forge-active-bar"></div></div>
+            <div class="btn-row">
+              <button class="btn danger small" type="button" id="btn-admin-cancel-img"><span data-icon="close" data-size="15"></span><span>Отменить генерацию</span></button>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <div class="card-title"><span class="card-ico" data-icon="lock"></span><div><h3>Доступ гостей к ИИ</h3><p class="hint" id="lock-text"></p></div></div>
@@ -873,6 +894,19 @@
           <button class="icon-btn" type="button" id="insp-close" aria-label="Закрыть"><span data-icon="close"></span></button>
         </div>
       </div>
+      <div class="insp-tabs" role="tablist" aria-label="Разделы инспектора">
+        <button type="button" class="insp-tab-btn" id="insp-tab-chats" role="tab" aria-selected="true">
+          <span data-icon="chat" data-size="15"></span>
+          <span>Чаты</span>
+          <span class="insp-tab-count" id="insp-tab-chats-count">0</span>
+        </button>
+        <button type="button" class="insp-tab-btn" id="insp-tab-images" role="tab" aria-selected="false">
+          <span data-icon="image" data-size="15"></span>
+          <span>Картинки</span>
+          <span class="insp-tab-count" id="insp-tab-images-count">0</span>
+          <i class="chat-gen-dot hidden" id="insp-tab-images-dot" aria-hidden="true"></i>
+        </button>
+      </div>
       <div class="inspector-body" id="insp-body" data-mobile-step="list">
         <aside class="inspector-list" id="insp-chat-list"></aside>
         <div class="inspector-thread-wrap">
@@ -884,6 +918,10 @@
             <div class="placeholder"><span data-icon="chat" data-size="28"></span><p>Выбери чат слева, чтобы прочитать переписку.</p></div>
           </div>
         </div>
+      </div>
+      <div class="insp-images-panel hidden" id="insp-images-panel">
+        <div class="insp-img-live hidden" id="insp-images-live"></div>
+        <div class="insp-images-grid" id="insp-images-grid"></div>
       </div>
     </div>
   </dialog>
