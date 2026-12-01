@@ -4,6 +4,7 @@ import { $, $$, el, icon, setIcon, toast, lightbox, copyText, copyImage, openIma
 
 let checkpoints = [];
 let gallery = [];
+let myUserId = null;
 let isAdmin = false;
 let dataCollection = true;
 let lastUsage = null;
@@ -65,7 +66,8 @@ export function initImage(opts) {
   // админский статус-бар обновляется вживую по /api/status, даже если картинку запустил другой пользователь
   window.addEventListener("nh:status", (ev) => {
     const job = ev.detail?.active_image_job || null;
-    paintActiveJobBanner(job);
+    const qLen = Number(ev.detail?.image_queue_len || 0);
+    paintActiveJobBanner(job, qLen);
     if (isAdmin && job && !controller && !$(".view-image")?.classList.contains("hidden")) {
       attachActiveJob(job.job_id, job.kind || "generate");
     }
@@ -114,10 +116,10 @@ function paintForgeBar(info) {
       ? `Инструкции .md (${loaded}/${withGuide.length}): ${filesText}`
       : "Скрытый запуск Forge без браузера · прогревает модель и освобождает VRAM для Qwen";
   }
-  paintActiveJobBanner(info.active_job || null);
+  paintActiveJobBanner(info.active_job || null, Number(info.queue_length || 0));
 }
 
-function paintActiveJobBanner(job) {
+function paintActiveJobBanner(job, queueLen = 0) {
   const cancelBtn = $("#btn-img-cancel-any");
   const activeHint = $("#img-forge-active-hint");
   if (!cancelBtn || !activeHint) return;
@@ -130,10 +132,11 @@ function paintActiveJobBanner(job) {
   }
   const who = job.private ? " · приватный режим" : (job.username ? ` · ${job.username}` : "");
   const pct = typeof job.progress === "number" ? ` · ${job.progress}%` : "";
+  const qTag = queueLen > 0 ? ` · в очереди: ${queueLen}` : "";
   const req = (!job.private && job.request_text) ? ` — «${job.request_text.slice(0, 90)}${job.request_text.length > 90 ? "…" : ""}»` : "";
   activeHint.textContent = job.kind === "warmup"
     ? `Идёт прогрев Forge${who}${pct}`
-    : `Сейчас генерируется картинка${who}${pct}${req}`;
+    : `Сейчас генерируется картинка${who}${pct}${qTag}${req}`;
   activeHint.classList.remove("hidden");
 }
 
@@ -181,6 +184,7 @@ function paintQuotaChip(usage) {
 export async function loadImageMode() {
   try {
     const info = await api("/api/image/info");
+    if (info.user_id != null) myUserId = info.user_id;
     isAdmin = Boolean(info.is_admin);
     if (typeof info.data_collection === "boolean") dataCollection = info.data_collection;
     paintPrivacyNote();
@@ -277,7 +281,7 @@ function setProgress(p) {
 
 async function cancelActive() {
   try {
-    await api("/api/image/cancel", { method: "POST" });
+    await api("/api/image/cancel", { method: "POST", body: activeJobId ? { job_id: activeJobId } : {} });
   } catch {}
   if (controller) controller.abort();
 }
@@ -302,9 +306,22 @@ async function runImageFlow({ kind, startRequest }) {
         if (ev.kind) activeKind = ev.kind;
         if (isAdmin && ev.plan) showPlan(ev.plan);
         if (isAdmin) paintActiveJobBanner(ev);
-        if (ev.text || !isAdmin) setBusy(true, isAdmin ? ev.text : "Рисую…", activeKind);
-        if (typeof ev.progress === "number") setProgress(ev.progress);
+        if (ev.queue_pos > 0) {
+          setBusy(true, `В очереди: позиция ${ev.queue_pos}`, activeKind);
+          setProgress(6);
+        } else {
+          if (ev.text || !isAdmin) setBusy(true, isAdmin ? ev.text : "Рисую…", activeKind);
+          if (typeof ev.progress === "number") setProgress(ev.progress);
+        }
         break;
+      case "queue": {
+        const pos = Math.max(1, Number(ev.position) || 1);
+        const tot = Number(ev.total) || 0;
+        const lbl = tot > 1 ? `В очереди: позиция ${pos} из ${tot}` : `В очереди: позиция ${pos}`;
+        setBusy(true, lbl, activeKind);
+        setProgress(6);
+        break;
+      }
       case "stage":
         setBusy(true, isAdmin ? (ev.text || "") : "Рисую…", activeKind);
         if (typeof ev.progress === "number") setProgress(ev.progress);
@@ -328,14 +345,17 @@ async function runImageFlow({ kind, startRequest }) {
         activeJobId = null;
         paintActiveJobBanner(null);
         setProgress(100);
-        if (ev.usage) {
+        if (ev.usage && (!ev.record || !myUserId || !ev.record.user_id || ev.record.user_id === myUserId)) {
           paintQuotaChip(ev.usage);
           onUsage(ev.usage);
         }
-        if (ev.record) {
+        // строгая проверка владельца: если админ просто наблюдал за чужой генерацией, не добавляем её в «Мои картинки»
+        if (ev.record && (!myUserId || !ev.record.user_id || ev.record.user_id === myUserId)) {
           gallery = [ev.record, ...gallery.filter((x) => x.id !== ev.record.id)];
           showHero(ev.record);
           renderGallery();
+        } else if (ev.kind === "generate" && isAdmin) {
+          toast("Генерация пользователя завершена");
         }
         if (ev.kind === "warmup") {
           toast("Forge прогрет, Qwen снова готов");
@@ -419,6 +439,7 @@ async function reconnectImageStream(onEvent, signal, isDone) {
 async function refreshForgeStateQuiet() {
   try {
     const info = await api("/api/image/info");
+    if (info.user_id != null) myUserId = info.user_id;
     isAdmin = Boolean(info.is_admin);
     if (typeof info.data_collection === "boolean") dataCollection = info.data_collection;
     paintPrivacyNote();

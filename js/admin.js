@@ -49,7 +49,7 @@ export function initAdmin(opts) {
   $("#btn-llm-bench")?.addEventListener("click", runLlmBench);
   $("#btn-admin-cancel-img")?.addEventListener("click", () => cancelActiveImageJob($("#btn-admin-cancel-img")));
   window.addEventListener("nh:status", (ev) => {
-    renderAdminActiveImage(ev.detail?.active_image_job || null);
+    renderAdminActiveImage(ev.detail?.active_image_job || null, Number(ev.detail?.image_queue_len || 0));
   });
   $("#insp-tab-chats")?.addEventListener("click", () => switchInspTab("chats"));
   $("#insp-tab-images")?.addEventListener("click", () => switchInspTab("images"));
@@ -111,7 +111,7 @@ function presenceText(u) {
   return u.last_seen ? `Был(а): ${fmtLastSeen(u.last_seen)}` : "Ещё не заходил";
 }
 
-function renderAdminActiveImage(job) {
+function renderAdminActiveImage(job, queueLen = 0) {
   const card = $("#admin-forge-active-card");
   if (!card) return;
   const active = Boolean(job && !job.finished);
@@ -119,9 +119,10 @@ function renderAdminActiveImage(job) {
   if (!active) return;
   const isPriv = Boolean(job.private);
   const who = isPriv ? "" : (job.username ? ` · ${job.username}` : "");
+  const qTag = queueLen > 0 ? ` · в очереди: ${queueLen}` : "";
   $("#admin-forge-active-title").textContent = job.kind === "warmup"
     ? `Прогрев Forge${who}`
-    : (isPriv ? "Приватная генерация картинки" : `Генерация картинки${who}`);
+    : (isPriv ? `Приватная генерация картинки${qTag}` : `Генерация картинки${who}${qTag}`);
   const req = isPriv
     ? "Пользователь отключил сбор данных · детали скрыты"
     : (job.request_text ? `«${job.request_text.slice(0, 140)}${job.request_text.length > 140 ? "…" : ""}»` : (job.text || "Выполняется…"));
@@ -262,7 +263,7 @@ async function loadLlm() {
     llmReady = d.state === "ready" && !d.paused;
     llmState = d.state;
     renderLlmProfiles(d);
-    renderAdminActiveImage(d.active_image_job || null);
+    renderAdminActiveImage(d.active_image_job || null, Number(d.image_queue_len || 0));
     const benchBtn = $("#btn-llm-bench");
     if (benchBtn) benchBtn.disabled = benchBusy || !llmReady;
     return d.state;
