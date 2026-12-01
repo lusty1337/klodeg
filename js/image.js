@@ -1,11 +1,12 @@
 // Режим «Картинки»: прогрев Forge (админ), Qwen + локальные .md гайды -> фоновая генерация Forge с автопереподключением и ретраем.
 import { api, stream, streamGet, fileUrl, resolveApiBase } from "./api.js";
-import { $, $$, el, icon, setIcon, toast, lightbox, copyText, copyImage, openImageEditor, fmtReset } from "./ui.js";
+import { $, $$, el, icon, setIcon, toast, lightbox, copyText, copyImage, openImageEditor, fmtReset, ask } from "./ui.js";
 
 let checkpoints = [];
 let gallery = [];
 let myUserId = null;
 let isAdmin = false;
+let canDetailedImage = false;
 let dataCollection = true;
 let lastUsage = null;
 let controller = null;
@@ -13,6 +14,12 @@ let activeJobId = null;
 let activeKind = null; // "generate" | "warmup"
 let lastFailedKind = null;
 let onUsage = () => {};
+
+const FAST_RATIOS = ["640x960", "768x768", "960x640", "576x960"];
+const DETAILED_RATIOS = ["832x1216", "1024x1024", "1216x832", "768x1344"];
+const FAST_MAX_STEPS = 20;
+const FAST_MAX_SIDE = 960;
+const FAST_MAX_PIXELS = 655360;
 
 const STAGE_PCT = {
   prompting: 8,
@@ -41,8 +48,22 @@ export function initImage(opts) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("#img-form").requestSubmit();
   });
   $("#img-model").addEventListener("change", applyDefaults);
+  $("#img-detailed")?.addEventListener("change", () => syncImageModeUi({ preserveValues: false }));
   for (const b of $$("#img-ratio button")) b.addEventListener("click", () => setSize(...b.dataset.size.split("x").map(Number)));
-  for (const id of ["#img-width", "#img-height"]) $(id).addEventListener("change", syncRatio);
+  for (const id of ["#img-width", "#img-height"]) $(id).addEventListener("change", () => {
+    if (!isDetailedActive()) {
+      const [cw, ch] = clampFastSize(Number($("#img-width").value), Number($("#img-height").value));
+      $("#img-width").value = cw;
+      $("#img-height").value = ch;
+    }
+    syncRatio();
+  });
+  $("#img-steps")?.addEventListener("change", () => {
+    if (!isDetailedActive()) {
+      const v = Number($("#img-steps").value) || FAST_MAX_STEPS;
+      $("#img-steps").value = Math.max(4, Math.min(FAST_MAX_STEPS, v));
+    }
+  });
 
   $("#btn-img-warmup")?.addEventListener("click", () => {
     if (controller) return;
@@ -63,10 +84,14 @@ export function initImage(opts) {
     else start();
   });
 
-  // админский статус-бар обновляется вживую по /api/status, даже если картинку запустил другой пользователь
+  // админский статус-бар и доступ к детальному режиму обновляются вживую по /api/status
   window.addEventListener("nh:status", (ev) => {
     const job = ev.detail?.active_image_job || null;
     const qLen = Number(ev.detail?.image_queue_len || 0);
+    if (typeof ev.detail?.user_can_image_hq === "boolean" && ev.detail.user_can_image_hq !== canDetailedImage) {
+      canDetailedImage = Boolean(ev.detail.user_can_image_hq);
+      syncImageModeUi({ preserveValues: true });
+    }
     paintActiveJobBanner(job, qLen);
     if (isAdmin && job && !controller && !$(".view-image")?.classList.contains("hidden")) {
       attachActiveJob(job.job_id, job.kind || "generate");
@@ -80,6 +105,82 @@ export function initImage(opts) {
   window.addEventListener("online", () => {
     if (activeJobId && !controller) attachActiveJob(activeJobId, activeKind || "generate");
   });
+}
+
+function clamp64(val, lo = 512, hi = 1536) {
+  return Math.max(lo, Math.min(hi, Math.round((Number(val) || lo) / 64) * 64));
+}
+
+function clampFastSize(w, h) {
+  w = Math.max(512, Number(w) || 768);
+  h = Math.max(512, Number(h) || 768);
+  if (w === h) {
+    let side = clamp64(Math.min(w, Math.floor(Math.sqrt(FAST_MAX_PIXELS))), 512, FAST_MAX_SIDE);
+    while (side * side > FAST_MAX_PIXELS && side > 512) side -= 64;
+    return [side, side];
+  }
+  let scale = 1.0;
+  if (Math.max(w, h) > FAST_MAX_SIDE) scale = Math.min(scale, FAST_MAX_SIDE / Math.max(w, h));
+  if (w * scale * h * scale > FAST_MAX_PIXELS) scale = Math.min(scale, Math.sqrt(FAST_MAX_PIXELS / (w * h)));
+  let nw = clamp64(Math.round(w * scale), 512, FAST_MAX_SIDE);
+  let nh = clamp64(Math.round(h * scale), 512, FAST_MAX_SIDE);
+  while (nw * nh > FAST_MAX_PIXELS && Math.max(nw, nh) > 512) {
+    if (nw >= nh) nw -= 64;
+    else nh -= 64;
+  }
+  return [nw, nh];
+}
+
+function isDetailedActive() {
+  return Boolean(canDetailedImage && $("#img-detailed")?.checked);
+}
+
+function syncImageModeUi({ preserveValues = false } = {}) {
+  const row = $("#img-detailed-row");
+  const cb = $("#img-detailed");
+  const hint = $("#img-detailed-hint");
+  const fastHint = $("#img-fast-hint");
+  const adLabel = $("#img-adetailer-label");
+  const adCb = $("#img-adetailer");
+
+  row?.classList.toggle("hidden", !canDetailedImage);
+  if (!canDetailedImage && cb) cb.checked = false;
+
+  const detailed = isDetailedActive();
+  const presets = detailed ? DETAILED_RATIOS : FAST_RATIOS;
+  const btns = $$("#img-ratio button");
+  let activeIdx = btns.findIndex((b) => b.getAttribute("aria-pressed") === "true");
+  if (activeIdx < 0) activeIdx = 0;
+  btns.forEach((b, i) => {
+    if (presets[i]) b.dataset.size = presets[i];
+  });
+
+  $("#img-width").max = String(detailed ? 1536 : FAST_MAX_SIDE);
+  $("#img-height").max = String(detailed ? 1536 : FAST_MAX_SIDE);
+  $("#img-steps").max = String(detailed ? 60 : FAST_MAX_STEPS);
+
+  if (hint) {
+    hint.textContent = detailed
+      ? "Детальный режим: высокое разрешение, до 60 шагов и ADetailer."
+      : "Быстрый режим: до 20 шагов, компактный размер, без второго прохода.";
+  }
+  fastHint?.classList.toggle("hidden", detailed);
+  adLabel?.classList.toggle("hidden", !detailed);
+  if (!detailed && adCb) adCb.checked = false;
+
+  if (!preserveValues) {
+    const [pw, ph] = (presets[activeIdx] || presets[0]).split("x").map(Number);
+    setSize(pw, ph);
+    const ck = checkpoints.find((c) => c.filename === $("#img-model").value);
+    const defSteps = ck?.defaults?.steps || 28;
+    $("#img-steps").value = detailed ? defSteps : FAST_MAX_STEPS;
+  } else if (!detailed) {
+    const [cw, ch] = clampFastSize(Number($("#img-width").value), Number($("#img-height").value));
+    setSize(cw, ch);
+    const curSteps = Number($("#img-steps").value) || FAST_MAX_STEPS;
+    if (curSteps > FAST_MAX_STEPS) $("#img-steps").value = FAST_MAX_STEPS;
+  }
+  syncRatio();
 }
 
 function setSize(w, h) {
@@ -186,6 +287,7 @@ export async function loadImageMode() {
     const info = await api("/api/image/info");
     if (info.user_id != null) myUserId = info.user_id;
     isAdmin = Boolean(info.is_admin);
+    canDetailedImage = Boolean(info.can_detailed_image ?? isAdmin);
     if (typeof info.data_collection === "boolean") dataCollection = info.data_collection;
     paintPrivacyNote();
     checkpoints = info.checkpoints || [];
@@ -196,8 +298,13 @@ export async function loadImageMode() {
     if (!checkpoints.length) {
       sel.append(el("option", { value: "", text: isAdmin ? "Нет моделей в D:\\Forge\\…\\Stable-diffusion" : "Нет доступных моделей" }));
     }
-    if (cur && checkpoints.some((c) => c.filename === cur)) sel.value = cur;
-    else applyDefaults();
+    if (cur && checkpoints.some((c) => c.filename === cur)) {
+      sel.value = cur;
+      syncImageModeUi({ preserveValues: true });
+    } else {
+      syncImageModeUi({ preserveValues: false });
+      applyDefaults();
+    }
     const formHint = $("#img-form-hint");
     if (formHint) {
       formHint.textContent = isAdmin
@@ -224,8 +331,15 @@ function applyDefaults() {
   const ck = checkpoints.find((c) => c.filename === $("#img-model").value);
   if (!ck?.defaults) return;
   const d = ck.defaults;
-  setSize(d.width || 1024, d.height || 1024);
-  $("#img-steps").value = d.steps || 28;
+  const detailed = isDetailedActive();
+  if (detailed) {
+    setSize(d.width || 1024, d.height || 1024);
+    $("#img-steps").value = d.steps || 28;
+  } else {
+    const [fw, fh] = clampFastSize(d.width || 768, d.height || 768);
+    setSize(fw, fh);
+    $("#img-steps").value = Math.min(FAST_MAX_STEPS, d.steps || FAST_MAX_STEPS);
+  }
   $("#img-cfg").value = d.cfg_scale || 6.5;
   setSelect("#img-sampler", d.sampler_name || "DPM++ 2M");
   setSelect("#img-scheduler", d.scheduler || "Karras");
@@ -441,6 +555,11 @@ async function refreshForgeStateQuiet() {
     const info = await api("/api/image/info");
     if (info.user_id != null) myUserId = info.user_id;
     isAdmin = Boolean(info.is_admin);
+    const nextDetailed = Boolean(info.can_detailed_image ?? isAdmin);
+    if (nextDetailed !== canDetailedImage) {
+      canDetailedImage = nextDetailed;
+      syncImageModeUi({ preserveValues: true });
+    }
     if (typeof info.data_collection === "boolean") dataCollection = info.data_collection;
     paintPrivacyNote();
     checkpoints = info.checkpoints || checkpoints;
@@ -474,20 +593,29 @@ async function start() {
   const text = $("#img-request").value.trim();
   if (!text) return toast("Опиши, что нарисовать");
   const seedRaw = $("#img-seed").value.trim();
+  const detailed = isDetailedActive();
+  let width = Number($("#img-width").value) || (detailed ? 1024 : 768);
+  let height = Number($("#img-height").value) || (detailed ? 1024 : 768);
+  let steps = Number($("#img-steps").value) || (detailed ? 28 : FAST_MAX_STEPS);
+  if (!detailed) {
+    [width, height] = clampFastSize(width, height);
+    steps = Math.max(4, Math.min(FAST_MAX_STEPS, steps));
+  }
   const body = {
     request_text: text,
     model: $("#img-model").value,
     direct_prompt: isAdmin ? Boolean($("#img-direct")?.checked) : false,
+    detailed,
     negative_prompt: isAdmin ? ($("#img-neg")?.value.trim() || "") : "",
-    width: Number($("#img-width").value) || 1024,
-    height: Number($("#img-height").value) || 1024,
-    steps: Number($("#img-steps").value) || 28,
+    width,
+    height,
+    steps,
     cfg_scale: Number($("#img-cfg").value) || 6.5,
     sampler_name: $("#img-sampler").value,
     scheduler: $("#img-scheduler").value,
     clip_skip: 2,
     seed: seedRaw === "" ? -1 : Number(seedRaw),
-    adetailer: $("#img-adetailer").checked,
+    adetailer: detailed ? Boolean($("#img-adetailer").checked) : false,
     client_job_id: genJobId(),
   };
 
@@ -513,6 +641,31 @@ function showPlan(p) {
 }
 
 let heroSeq = 0;
+
+async function deleteGalleryImage(rec) {
+  const ok = await ask({
+    title: "Удалить картинку?",
+    text: "Изображение будет удалено из вашей галереи без возможности восстановления.",
+    ok: "Удалить",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/image/${encodeURIComponent(rec.id)}`, { method: "DELETE" });
+    gallery = gallery.filter((x) => x.id !== rec.id);
+    renderGallery();
+    if (gallery.length) {
+      showHero(gallery[0]);
+    } else {
+      $("#img-hero").replaceChildren(
+        el("div", { class: "placeholder" }, icon("image", 30), el("p", { text: "Здесь появится картинка" }))
+      );
+    }
+    toast("Картинка удалена");
+  } catch (e) {
+    toast(e.message || "Не удалось удалить картинку", true);
+  }
+}
 
 async function showHero(rec) {
   const box = $("#img-hero");
@@ -560,7 +713,8 @@ async function showHero(rec) {
       el("button", { class: "btn", type: "button", onclick: () => lightbox(u, { alt: rec.prompt || "", downloadName: dlName }) }, icon("zoomIn", 15), "Приблизить"),
       el("a", { class: "btn", href: u, download: dlName }, icon("download", 15), "Скачать"),
       isAdmin ? el("button", { class: "btn", type: "button", onclick: () => { $("#img-seed").value = rec.seed; toast(`Seed ${rec.seed} подставлен`); } }, icon("lock", 15), "Этот seed") : null,
-      isAdmin && rec.prompt ? el("button", { class: "btn", type: "button", onclick: () => copyText(rec.prompt, "Промпт скопирован") }, icon("copy", 15), "Промпт") : null
+      isAdmin && rec.prompt ? el("button", { class: "btn", type: "button", onclick: () => copyText(rec.prompt, "Промпт скопирован") }, icon("copy", 15), "Промпт") : null,
+      el("button", { class: "btn ghost danger-text", type: "button", id: "btn-img-delete", onclick: () => deleteGalleryImage(rec) }, icon("trash", 15), "Удалить")
     )
   );
   box.replaceChildren(img, meta);

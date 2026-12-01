@@ -13,7 +13,7 @@ import { initYolo, stopYolo } from "./yolo.js";
 import { initStems, loadStemsMode } from "./stems.js";
 
 const TITLES = { chat: "Чат", image: "Картинки", voice: "Звонок", agents: "Агенты", yolo: "Зрение", stems: "Стемы", admin: "Админка" };
-const state = { user: null, aiLocked: false, setupMode: false, mode: null, status: null, usage: null, statusTimer: 0 };
+const state = { user: null, aiLocked: false, setupMode: false, authMode: "login", mode: null, status: null, usage: null, statusTimer: 0 };
 
 const FAVICON_NH =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232e7d5b'/%3E%3Cpath d='M10.5 21.5v-11l11 11v-11' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E";
@@ -338,33 +338,74 @@ $("#btn-logout").addEventListener("click", logout);
 $("#pop-logout")?.addEventListener("click", logout);
 $("#btn-ban-logout").addEventListener("click", logout);
 
-// ---------------- вход ----------------
+// ---------------- вход и регистрация ----------------
+function setAuthMode(mode) {
+  state.authMode = mode === "register" && !state.setupMode ? "register" : "login";
+  const isReg = state.authMode === "register";
+  const isClaude = document.documentElement.dataset.brand === "claude";
+  for (const b of $$("#auth-mode-switch button")) {
+    b.setAttribute("aria-pressed", String(b.dataset.authMode === state.authMode));
+  }
+  const confirmWrap = $("#auth-confirm-wrap");
+  const confirmInput = confirmWrap?.querySelector("input");
+  confirmWrap?.classList.toggle("hidden", !isReg);
+  if (confirmInput) confirmInput.required = isReg;
+  $("#auth-register-note")?.classList.toggle("hidden", !isReg);
+  const pwInput = $("#auth-form input[name='password']");
+  if (pwInput) pwInput.autocomplete = isReg ? "new-password" : "current-password";
+  if (state.setupMode) {
+    $("#auth-hint").textContent = "Первый запуск: придумай логин и пароль администратора.";
+    $("#auth-submit").textContent = "Создать администратора";
+  } else if (isReg) {
+    $("#auth-hint").textContent = isClaude ? "Создайте аккаунт Anthropic" : "Регистрация нового пользователя";
+    $("#auth-submit").textContent = "Зарегистрироваться";
+  } else {
+    $("#auth-hint").textContent = isClaude ? "Войдите в аккаунт Anthropic" : "Вход в локальный ИИ-хаб";
+    $("#auth-submit").textContent = isClaude ? "Продолжить" : "Войти";
+  }
+  $("#auth-error").textContent = "";
+}
+
+for (const b of $$("#auth-mode-switch button")) {
+  b.addEventListener("click", () => setAuthMode(b.dataset.authMode));
+}
+
 function showAuth(setup, offline = false) {
   state.setupMode = setup;
   $("#app").classList.add("hidden");
   $("#ban-screen").classList.add("hidden");
   $("#auth").classList.remove("hidden");
-  const isClaude = document.documentElement.dataset.brand === "claude";
-  $("#auth-hint").textContent = setup
-    ? "Первый запуск: придумай логин и пароль администратора."
-    : (isClaude ? "Войдите в аккаунт Anthropic" : "Вход в локальный ИИ-хаб");
-  $("#auth-submit").textContent = setup ? "Создать администратора" : (isClaude ? "Продолжить" : "Войти");
+  $("#auth-mode-switch")?.classList.toggle("hidden", setup);
+  setAuthMode(setup ? "login" : state.authMode);
   $("#auth-offline").classList.toggle("hidden", !offline);
 }
 
 $("#auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = new FormData(e.target);
+  const username = String(f.get("username") || "").trim();
+  const password = String(f.get("password") || "");
   $("#auth-error").textContent = "";
+  if (!state.setupMode && state.authMode === "register") {
+    const confirmPw = String(f.get("confirm_password") || "");
+    if (password !== confirmPw) {
+      $("#auth-error").textContent = "Пароли не совпадают";
+      return;
+    }
+  }
   const btn = $("#auth-submit");
   btn.disabled = true;
   try {
-    const r = await api(state.setupMode ? "/api/setup" : "/api/auth/login", {
+    const endpoint = state.setupMode
+      ? "/api/setup"
+      : (state.authMode === "register" ? "/api/auth/register" : "/api/auth/login");
+    const r = await api(endpoint, {
       method: "POST",
-      body: { username: f.get("username"), password: f.get("password") },
+      body: { username, password },
     });
     auth.token = r.token;
     e.target.reset();
+    state.authMode = "login";
     await enterApp();
   } catch (err) {
     $("#auth-error").textContent = err.message;
@@ -439,7 +480,7 @@ async function enterApp() {
   if (planSub) planSub.textContent = `План Pro · ${activeModel.full_name}`;
   $("#hello-name").textContent = `, ${state.user.username}`;
   updateUsage(data.usage);
-  updateLock(data.ai_locked);
+  updateLock(data.ai_locked, Boolean(state.user.ai_disabled), state.user.approval_status || "approved");
 
   let start = (location.hash || "").slice(1) || localStorage.getItem("nh_mode") || "chat";
   const btn = $(`.mode-btn[data-mode="${start}"]`);
@@ -449,15 +490,15 @@ async function enterApp() {
   refreshStatus();
 
   if (isAdmin && start !== "admin") refreshAppealsBadge();
-  if (!isAdmin && !state.user.tos_accepted) {
+  if (!isAdmin && !state.user.tos_accepted && (state.user.approval_status || "approved") === "approved") {
     openTos({ gate: true });
   }
 }
 
 async function refreshAppealsBadge() {
   try {
-    const list = await api("/api/admin/appeals");
-    const pending = list.filter((u) => u.ban_status === "appeal_pending").length;
+    const users = await api("/api/admin/users");
+    const pending = users.filter((u) => u.ban_status === "appeal_pending" || u.approval_status === "pending").length;
     const badge = $("#admin-appeals-badge");
     badge.textContent = String(pending);
     badge.classList.toggle("hidden", pending === 0);
@@ -701,16 +742,41 @@ function updateUsage(u, { live = false } = {}) {
   }
 }
 
-function updateLock(locked, userDisabled = Boolean(state.user?.ai_disabled)) {
+function updateLock(locked, userDisabled = Boolean(state.user?.ai_disabled), approvalStatus = state.user?.approval_status || "approved") {
   state.aiLocked = locked;
-  if (state.user) state.user.ai_disabled = Boolean(userDisabled);
+  if (state.user) {
+    state.user.ai_disabled = Boolean(userDisabled);
+    state.user.approval_status = approvalStatus || "approved";
+  }
   const isAdmin = state.user?.role === "admin";
-  const effectiveLocked = isAdmin ? locked : (locked || Boolean(userDisabled));
+  const isPending = !isAdmin && approvalStatus === "pending";
+  const isRejected = !isAdmin && approvalStatus === "rejected";
+  const effectiveLocked = isAdmin ? locked : (locked || Boolean(userDisabled) || isPending || isRejected);
   const badge = $("#lock-badge");
   badge.classList.toggle("hidden", !effectiveLocked);
-  const text = isAdmin ? "Гости без ИИ" : "ИИ временно закрыт";
+  const text = isAdmin
+    ? "Гости без ИИ"
+    : isPending
+      ? "На проверке"
+      : isRejected
+        ? "Доступ закрыт"
+        : "ИИ временно закрыт";
   badge.querySelector(".lock-text").textContent = text;
   badge.title = isAdmin ? "Гости сейчас не могут пользоваться ИИ (переключается в админке)" : text;
+
+  const banner = $("#approval-banner");
+  if (banner) {
+    if (isPending) {
+      banner.className = "approval-banner";
+      banner.textContent = "Ваш запрос на разрешение использования ИИ отправлен на рассмотрение модераторам.";
+    } else if (isRejected) {
+      banner.className = "approval-banner rejected";
+      banner.textContent = "Запрос на доступ к ИИ был отклонён модератором.";
+    } else {
+      banner.className = "approval-banner hidden";
+      banner.textContent = "";
+    }
+  }
 }
 
 const STATE_TEXT = {
@@ -783,11 +849,23 @@ async function refreshStatus() {
     if (s.llm_paused) key = s.llm_pause_reason === "demucs" ? "paused_demucs" : "paused";
     else if (key === "offline" && s.llm_managed) key = "offline_managed";
     isLoading = key === "loading";
+    const prevApproval = state.user?.approval_status || "approved";
+    const prevCanImage = Boolean(state.user?.perms?.image);
     paintModelLabels();
-    updateLock(s.ai_locked, s.user_ai_disabled);
+    updateLock(s.ai_locked, s.user_ai_disabled, s.user_approval_status || prevApproval);
     if (typeof s.user_can_think === "boolean") {
       if (state.user?.perms) state.user.perms.think = s.user_can_think;
       setChatCanThink(s.user_can_think);
+    }
+    if (typeof s.user_can_image_hq === "boolean" && state.user?.perms) {
+      state.user.perms.image_hq = s.user_can_image_hq;
+    }
+    // если модератор одобрил заявку или выдал/забрал доступ к картинкам — сразу обновляем режимы без F5
+    const approvalChanged = state.user && s.user_approval_status && s.user_approval_status !== prevApproval;
+    const imgPermChanged = state.user && typeof s.user_can_image === "boolean" && s.user_can_image !== prevCanImage;
+    if (approvalChanged || imgPermChanged) {
+      await enterApp();
+      return;
     }
     window.dispatchEvent(new CustomEvent("nh:status", { detail: s }));
   } catch {}

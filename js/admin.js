@@ -16,7 +16,10 @@ let llmProfile = "";
 let llmProfiles = [];
 let profileBusy = false;
 let lastUsersKey = "";
+let lastPendingKey = "";
 let userRefs = new Map();
+let detailUserId = null;
+let detailRefs = null;
 let inspUser = null;
 let inspChatId = null;
 let inspChats = [];
@@ -81,6 +84,12 @@ export function initAdmin(opts) {
   const chatsDlg = $("#chats-dialog");
   $("#insp-close").addEventListener("click", () => chatsDlg.close());
   chatsDlg.addEventListener("close", stopInspPoll);
+  const udDlg = $("#user-detail-dialog");
+  $("#ud-close")?.addEventListener("click", () => udDlg.close());
+  udDlg?.addEventListener("close", () => {
+    detailUserId = null;
+    detailRefs = null;
+  });
   $("#insp-refresh")?.addEventListener("click", () => refreshInspQuiet(true));
   $("#insp-back")?.addEventListener("click", () => {
     $("#insp-body").dataset.mobileStep = "list";
@@ -189,6 +198,7 @@ async function refreshAdminQuiet() {
   adminBusy = true;
   try {
     const users = await api("/api/admin/users");
+    renderPendingUsers(users);
     renderAppeals(users);
     syncUsers(users);
     window.dispatchEvent(new CustomEvent("nh:appeals-updated"));
@@ -208,6 +218,7 @@ export async function loadAdmin(currentUser, aiLocked) {
   startAdminPoll();
   try {
     const users = await api("/api/admin/users");
+    renderPendingUsers(users, true);
     renderAppeals(users);
     syncUsers(users, true);
     window.dispatchEvent(new CustomEvent("nh:appeals-updated"));
@@ -471,23 +482,182 @@ function renderAppeals(users) {
   );
 }
 
-function permSwitch(u, perm, label, allowAdminToggle = false) {
+function userStatusMeta(u) {
+  const st = u.ban_status || "active";
+  if (st !== "active") return BAN_META[st] || BAN_META.suspended;
+  if (u.role !== "admin" && u.approval_status === "pending") return ["warn", "Ожидает"];
+  if (u.role !== "admin" && u.approval_status === "rejected") return ["err", "Отклонён"];
+  if (u.role !== "admin" && u.ai_disabled) return ["warn", "ИИ выкл."];
+  return BAN_META.active;
+}
+
+function renderPendingUsers(users, force = false) {
+  const pending = users.filter((u) => u.role !== "admin" && u.approval_status === "pending");
+  const card = $("#pending-users-card");
+  if (!card) return;
+  card.classList.toggle("hidden", pending.length === 0);
+  $("#pending-users-count").textContent = String(pending.length);
+  const key = pending.map((u) => u.id).join("|");
+  if (!force && key === lastPendingKey) return;
+  lastPendingKey = key;
+  if (!pending.length) {
+    $("#pending-users-list").replaceChildren();
+    return;
+  }
+
+  $("#pending-users-list").replaceChildren(
+    ...pending.map((u) => {
+      const cbThink = el("input", { type: "checkbox", checked: u.perms?.think !== false });
+      const cbImg = el("input", { type: "checkbox", checked: Boolean(u.perms?.image) });
+      const cbImgHq = el("input", { type: "checkbox", checked: false, disabled: !cbImg.checked });
+      const cbVoice = el("input", { type: "checkbox", checked: false });
+      const cbYolo = el("input", { type: "checkbox", checked: false });
+      const cbStems = el("input", { type: "checkbox", checked: false });
+      const cbApi = el("input", { type: "checkbox", checked: false });
+      const inLim5 = el("input", { type: "number", min: "0", step: "1000", placeholder: "без лимита", value: u.limit_5h ?? "" });
+      const inLimW = el("input", { type: "number", min: "0", step: "1000", placeholder: "без лимита", value: u.limit_week ?? "" });
+      const inLimImg = el("input", { type: "number", min: "0", step: "1", placeholder: "без лимита", value: u.limit_images_5h ?? "" });
+
+      cbImg.addEventListener("change", () => {
+        cbImgHq.disabled = !cbImg.checked;
+        if (!cbImg.checked) cbImgHq.checked = false;
+      });
+
+      const approveBtn = el("button", {
+        class: "btn primary",
+        type: "button",
+        onclick: async () => {
+          approveBtn.disabled = true;
+          rejectBtn.disabled = true;
+          try {
+            await api(`/api/admin/users/${u.id}/approval`, {
+              method: "POST",
+              body: {
+                approve: true,
+                perm_think: cbThink.checked,
+                perm_image: cbImg.checked,
+                perm_image_hq: cbImg.checked && cbImgHq.checked,
+                perm_voice: cbVoice.checked,
+                perm_yolo: cbYolo.checked,
+                perm_stems: cbStems.checked,
+                perm_api: cbApi.checked,
+                limit_5h: inLim5.value.trim() === "" ? null : Number(inLim5.value),
+                limit_week: inLimW.value.trim() === "" ? null : Number(inLimW.value),
+                limit_images_5h: inLimImg.value.trim() === "" ? null : Number(inLimImg.value),
+              },
+            });
+            toast(`Доступ для ${u.username} одобрен`);
+            lastPendingKey = "";
+            loadAdmin(me, !$("#lock-toggle").checked);
+          } catch (e) {
+            toast(e.message, true);
+            approveBtn.disabled = false;
+            rejectBtn.disabled = false;
+          }
+        },
+      }, icon("check", 15), "Разрешить");
+
+      const rejectBtn = el("button", {
+        class: "btn danger",
+        type: "button",
+        onclick: async () => {
+          rejectBtn.disabled = true;
+          approveBtn.disabled = true;
+          try {
+            await api(`/api/admin/users/${u.id}/approval`, {
+              method: "POST",
+              body: { approve: false },
+            });
+            toast(`Заявка ${u.username} отклонена`);
+            lastPendingKey = "";
+            loadAdmin(me, !$("#lock-toggle").checked);
+          } catch (e) {
+            toast(e.message, true);
+            rejectBtn.disabled = false;
+            approveBtn.disabled = false;
+          }
+        },
+      }, icon("close", 15), "Отклонить");
+
+      return el(
+        "div",
+        { class: "pending-user-card", "data-pending-uid": String(u.id) },
+        el(
+          "div",
+          { class: "pending-user-head" },
+          el("div", { class: "avatar", text: u.username.slice(0, 1).toUpperCase() }),
+          el(
+            "div",
+            { class: "pending-user-ident" },
+            el("strong", { text: u.username }),
+            el("span", { class: "hint", text: u.created_at ? `Зарегистрирован: ${fmtDateTime(u.created_at)}` : "Новая заявка" })
+          ),
+          el("span", { class: "status-tag warn", text: "Ждёт решения" })
+        ),
+        el(
+          "div",
+          { class: "pending-groups" },
+          el(
+            "div",
+            { class: "user-group" },
+            el("div", { class: "user-group-title", text: "Чат и ИИ" }),
+            el("label", { class: "switch" }, cbThink, el("span"), "Размышления"),
+            el(
+              "div",
+              { class: "grid-2" },
+              el("label", { class: "field" }, "Лимит за 5 ч", inLim5),
+              el("label", { class: "field" }, "Лимит за неделю", inLimW)
+            )
+          ),
+          el(
+            "div",
+            { class: "user-group" },
+            el("div", { class: "user-group-title", text: "Картинки" }),
+            el("div", { class: "user-group-switches" },
+              el("label", { class: "switch" }, cbImg, el("span"), "Генерация картинок"),
+              el("label", { class: "switch" }, cbImgHq, el("span"), "Детальная генерация")
+            ),
+            el("label", { class: "field" }, "Картинок за 5 ч", inLimImg)
+          )
+        ),
+        el(
+          "details",
+          { class: "more" },
+          el("summary", { text: "Дополнительные режимы и API" }),
+          el(
+            "div",
+            { class: "more-body user-group-switches" },
+            el("label", { class: "switch" }, cbVoice, el("span"), "Звонок"),
+            el("label", { class: "switch" }, cbYolo, el("span"), "Зрение"),
+            el("label", { class: "switch" }, cbStems, el("span"), "Стемы"),
+            el("label", { class: "switch" }, cbApi, el("span"), "Доступ к API")
+          )
+        ),
+        el("div", { class: "user-actions" }, approveBtn, rejectBtn)
+      );
+    })
+  );
+}
+
+function permSwitch(u, perm, label, { allowAdminToggle = false, onChanged = null } = {}) {
   const admin = u.role === "admin";
   const box = el("input", {
     type: "checkbox",
-    checked: allowAdminToggle ? Boolean(u.perms[perm]) : (admin || u.perms[perm]),
+    checked: allowAdminToggle ? Boolean(u.perms[perm]) : (admin || Boolean(u.perms[perm])),
     disabled: !allowAdminToggle && admin,
   });
   box.addEventListener("change", async () => {
-    if (!(await patch(u, { [`perm_${perm}`]: box.checked }))) {
+    const ok = await patch(u, { [`perm_${perm}`]: box.checked });
+    if (!ok) {
       box.checked = !box.checked;
       return;
     }
     if (allowAdminToggle && me && u.id === me.id) {
       window.dispatchEvent(new CustomEvent("nh:self-perms-changed", { detail: { [perm]: box.checked } }));
     }
+    if (onChanged) onChanged(box.checked);
   });
-  return el("label", { class: "switch" }, box, el("span"), label);
+  return { node: el("label", { class: "switch" }, box, el("span"), label), input: box };
 }
 
 function limitField(u, field, label, step = 1000) {
@@ -504,237 +674,365 @@ function chatsBtnLabel(u) {
   return u.image_count ? `${ch} · Картинки (${u.image_count})` : ch;
 }
 
+function userSummaryLine(u) {
+  const parts = [presenceText(u)];
+  if (u.usage?.limit_5h != null) parts.push(`5 ч: ${u.usage.pct_5h}%`);
+  parts.push(`Чаты: ${u.chat_count || 0}`);
+  if (u.image_count || u.perms?.image) parts.push(`Картинки: ${u.image_count || 0}`);
+  return parts.join(" · ");
+}
+
 function syncUsers(users, forceRender = false) {
-  const key = users.map((u) => `${u.id}:${u.role}:${u.ban_status || "active"}:${u.ban_reason || ""}`).join("|");
-  if (!forceRender && key === lastUsersKey && userRefs.size === users.length) {
-    // обновляем онлайн, счётчик чатов, квоты и статус на месте - без потери фокуса и состояния спойлеров
-    for (const u of users) {
+  // пользователи со статусом pending отображаются отдельно в блоке «Заявки на доступ»
+  const listUsers = users.filter((u) => u.role === "admin" || u.approval_status !== "pending");
+  const key = listUsers.map((u) => `${u.id}:${u.role}:${u.ban_status || "active"}:${u.approval_status || "approved"}:${u.ai_disabled ? 1 : 0}`).join("|");
+  if (!forceRender && key === lastUsersKey && userRefs.size === listUsers.length) {
+    for (const u of listUsers) {
       const ref = userRefs.get(u.id);
       if (!ref) continue;
       Object.assign(ref.user, u);
-      applyPresence(ref.presenceEl, u);
-      const [u5, uw, uImg] = usageTexts(u.usage);
-      ref.u5El.textContent = u5;
-      ref.uwEl.textContent = uw;
-      if (ref.uImgEl) {
-        ref.uImgEl.textContent = uImg;
-        ref.uImgEl.classList.toggle("hidden", !uImg);
+      ref.dotEl.className = `dot${u.online ? " on" : ""}`;
+      ref.summaryEl.textContent = userSummaryLine(u);
+      if (ref.statusBadge) {
+        const [stCls, stLabel] = userStatusMeta(u);
+        ref.statusBadge.className = `status-tag ${stCls}`;
+        ref.statusBadge.textContent = stLabel;
       }
-      ref.chatBtnText.textContent = chatsBtnLabel(u);
-      const st = u.ban_status || "active";
-      const isBanned = st !== "active";
-      const aiOff = u.role !== "admin" && Boolean(u.ai_disabled);
-      if (ref.statusBadge && !isBanned) {
-        ref.statusBadge.className = `status-tag ${aiOff ? "warn" : "on"}`;
-        ref.statusBadge.textContent = aiOff ? "ИИ выкл." : "Активен";
-      }
-      if (ref.aiBox && document.activeElement !== ref.aiBox) {
-        ref.aiBox.checked = !u.ai_disabled;
-        ref.aiHint.textContent = u.ai_disabled ? "Без бана · запросы заблокированы" : "Может писать в чат";
-        ref.aiHint.classList.toggle("off", Boolean(u.ai_disabled));
+      if (detailUserId === u.id && detailRefs) {
+        syncOpenDetail(u);
       }
     }
     return;
   }
-  const openSet = new Set();
-  for (const [uid, ref] of userRefs.entries()) {
-    if (ref.moreDetails?.open) openSet.add(uid);
-  }
   lastUsersKey = key;
-  renderUsers(users, openSet);
+  renderUsers(listUsers);
+  if (detailUserId != null) {
+    const fresh = listUsers.find((x) => x.id === detailUserId);
+    if (fresh && $("#user-detail-dialog")?.open) syncOpenDetail(fresh);
+  }
 }
 
-function renderUsers(users, openSet = null) {
-  const desktop = !isMobile();
+function renderUsers(users) {
   userRefs = new Map();
+  if (!users.length) {
+    $("#users").replaceChildren(el("p", { class: "hint", text: "Пока нет пользователей." }));
+    return;
+  }
   $("#users").replaceChildren(
     ...users.map((u) => {
       const self = u.id === me.id;
-      const role = el(
-        "select",
-        { disabled: self, "aria-label": `Роль ${u.username}` },
-        el("option", { value: "user", text: "гость (Claude)" }),
-        el("option", { value: "admin", text: "админ (NeuroHub)" })
-      );
-      role.value = u.role;
-      role.addEventListener("change", async () => {
-        if (await patch(u, { role: role.value })) loadAdmin(me, !$("#lock-toggle").checked);
-      });
-      const st = u.ban_status || "active";
-      const [baseCls, baseLabel] = BAN_META[st] || BAN_META.suspended;
-      const isBanned = st !== "active";
-      const isGuest = u.role !== "admin";
-      const aiOff = isGuest && Boolean(u.ai_disabled);
-      const stCls = !isBanned && aiOff ? "warn" : baseCls;
-      const stLabel = !isBanned && aiOff ? "ИИ выкл." : baseLabel;
-      const statusBadge = !self ? el("span", { class: `status-tag ${stCls}`, text: stLabel }) : null;
-      const presenceEl = el("span", { class: "user-presence" });
-      applyPresence(presenceEl, u);
-      const [u5Text, uwText, uImgText] = usageTexts(u.usage);
-      const u5El = el("span", { text: u5Text });
-      const uwEl = el("span", { text: uwText });
-      const uImgEl = el("span", { class: uImgText ? "" : "hidden", text: uImgText });
+      const [stCls, stLabel] = userStatusMeta(u);
+      const isBanned = (u.ban_status || "active") !== "active";
+      const dotEl = el("i", { class: `dot${u.online ? " on" : ""}` });
+      const summaryEl = el("span", { class: "user-row-meta", text: userSummaryLine(u) });
+      const statusBadge = !self ? el("span", { class: `status-tag ${stCls}`, text: stLabel }) : el("span", { class: "status-tag on", text: "Это ты" });
 
-      // выборочный тумблер доступа к ИИ без бана (как глобальный "Разрешить ИИ гостям", но на одного человека)
-      let aiToggleRow = null;
-      let aiBox = null;
-      let aiHint = null;
-      if (isGuest && !self) {
-        aiBox = el("input", { type: "checkbox", checked: !u.ai_disabled });
-        aiHint = el("span", {
-          class: `user-ai-hint${u.ai_disabled ? " off" : ""}`,
-          text: u.ai_disabled ? "Без бана · запросы заблокированы" : "Может писать в чат",
-        });
-        aiBox.addEventListener("change", async () => {
-          const disabled = !aiBox.checked;
-          if (!(await patch(u, { ai_disabled: disabled }))) {
-            aiBox.checked = !disabled;
-            return;
-          }
-          u.ai_disabled = disabled;
-          aiHint.textContent = disabled ? "Без бана · запросы заблокированы" : "Может писать в чат";
-          aiHint.classList.toggle("off", disabled);
-          if (statusBadge && !isBanned) {
-            statusBadge.className = `status-tag ${disabled ? "warn" : "on"}`;
-            statusBadge.textContent = disabled ? "ИИ выкл." : "Активен";
-          }
-        });
-        aiToggleRow = el(
-          "div",
-          { class: "user-ai-row" },
-          el("label", { class: "switch" }, aiBox, el("span"), "Доступ к ИИ"),
-          aiHint
-        );
-      }
-
-      const chatBtnText = el("span", { text: chatsBtnLabel(u) });
-      // быстрые главные действия всегда на виду (на телефоне удобно нажимать одной рукой)
-      const quickActions = el(
-        "div",
-        { class: "user-quick-actions" },
-        el("button", {
-          class: "btn", type: "button",
-          onclick: () => openUserChats(u),
-        }, icon("chat", 16), chatBtnText),
-        self ? null : (
-          isBanned
-            ? el("button", {
-                class: "btn primary", type: "button",
-                onclick: async () => {
-                  if (await setBanStatus(u, "active")) loadAdmin(me, !$("#lock-toggle").checked);
-                },
-              }, icon("play", 16), "Отозвать бан")
-            : el("button", {
-                class: "btn danger", type: "button",
-                onclick: async () => {
-                  if (await suspendPrompt(u)) loadAdmin(me, !$("#lock-toggle").checked);
-                },
-              }, icon("lock", 16), "Приостановить")
-        )
-      );
-
-      // второстепенные настройки на телефоне свёрнуты в аккордеон, на ПК открыты сразу
-      const detailsOpen = openSet && openSet.size ? openSet.has(u.id) : desktop;
-      const moreDetails = el(
-        "details",
-        { class: "more user-more", open: detailsOpen },
-        el("summary", { text: "Права, лимиты и управление" }),
-        el(
-          "div",
-          { class: "more-body" },
-          el("label", { class: "field user-role-field" }, "Роль", role),
-          el(
-            "div",
-            { class: "user-perms" },
-            permSwitch(u, "think", "Размышления"),
-            permSwitch(u, "image", "Картинки"),
-            permSwitch(u, "voice", "Звонок"),
-            permSwitch(u, "yolo", "Зрение"),
-            permSwitch(u, "stems", "Стемы"),
-            permSwitch(u, "api", "Отображение и доступ к API", true)
-          ),
-          el(
-            "div",
-            { class: "user-limits" },
-            limitField(u, "limit_5h", "Лимит за 5 ч"),
-            limitField(u, "limit_week", "Лимит за неделю"),
-            limitField(u, "limit_images_5h", "Картинок за 5 ч", 1)
-          ),
-          el(
-            "div",
-            { class: "user-actions" },
-            el("button", {
-              class: "btn small", type: "button",
-              onclick: async () => {
-                const r = await ask({ title: `Новый пароль для ${u.username}`, fields: [{ name: "pw", type: "text", placeholder: "минимум 4 символа" }], ok: "Сменить" });
-                if (r?.pw) patch(u, { password: r.pw });
-              },
-            }, icon("key", 15), "Пароль"),
-            el("button", {
-              class: "btn small", type: "button",
-              onclick: async () => {
-                try {
-                  await api(`/api/admin/users/${u.id}/reset-usage`, { method: "POST", body: { scope: "5h" } });
-                  toast("5-часовое окно сброшено");
-                  loadAdmin(me, !$("#lock-toggle").checked);
-                } catch (e) {
-                  toast(e.message, true);
-                }
-              },
-            }, icon("refresh", 15), "Сброс 5 ч"),
-            el("button", {
-              class: "btn small", type: "button",
-              onclick: async () => {
-                try {
-                  await api(`/api/admin/users/${u.id}/reset-usage`, { method: "POST", body: { scope: "all" } });
-                  toast("Вся квота сброшена");
-                  loadAdmin(me, !$("#lock-toggle").checked);
-                } catch (e) {
-                  toast(e.message, true);
-                }
-              },
-            }, icon("refresh", 15), "Сброс всего"),
-            self ? null : el("button", {
-              class: "btn small ghost danger-text", type: "button",
-              onclick: async () => {
-                if (!(await ask({ title: `Удалить ${u.username}?`, text: "Удалятся и все его чаты. Отменить нельзя.", ok: "Удалить", danger: true }))) return;
-                try {
-                  await api(`/api/admin/users/${u.id}`, { method: "DELETE" });
-                  loadAdmin(me, !$("#lock-toggle").checked);
-                } catch (e) {
-                  toast(e.message, true);
-                }
-              },
-            }, icon("trash", 15), "Удалить")
-          )
-        )
-      );
-
-      userRefs.set(u.id, { user: u, presenceEl, statusBadge, u5El, uwEl, uImgEl, chatBtnText, aiBox, aiHint, moreDetails });
+      userRefs.set(u.id, { user: u, dotEl, summaryEl, statusBadge });
 
       return el(
-        "div",
-        { class: `user-card${isBanned ? " disabled" : ""}` },
+        "button",
+        {
+          type: "button",
+          class: `user-row${isBanned ? " disabled" : ""}`,
+          "data-user-row": String(u.id),
+          onclick: () => openUserDetail(u),
+        },
         el(
           "div",
-          { class: "user-head" },
+          { class: "user-row-avatar" },
           el("div", { class: "avatar", text: u.username.slice(0, 1).toUpperCase() }),
+          dotEl
+        ),
+        el(
+          "div",
+          { class: "user-row-main" },
           el(
             "div",
-            { class: "user-ident" },
+            { class: "user-row-top" },
             el("strong", { text: u.username }),
-            el("span", { class: "muted", text: self ? "админ · это ты" : (u.ban_reason || (u.role === "admin" ? "админ" : "гость")) }),
-            presenceEl
+            el("span", { class: "user-row-role", text: u.role === "admin" ? "админ" : "гость" })
           ),
-          statusBadge
+          summaryEl
         ),
-        el("div", { class: "user-usage-bar" }, u5El, uwEl, uImgEl),
-        aiToggleRow,
-        quickActions,
-        moreDetails
+        el(
+          "div",
+          { class: "user-row-right" },
+          statusBadge,
+          icon("chevronRight", 16)
+        )
       );
     })
   );
+}
+
+function syncOpenDetail(u) {
+  if (!detailRefs) return;
+  const [stCls, stLabel] = userStatusMeta(u);
+  const badge = $("#ud-status");
+  if (badge) {
+    badge.className = `status-tag ${stCls}`;
+    badge.textContent = stLabel;
+  }
+  applyPresence($("#ud-presence"), u);
+  const [u5, uw, uImg] = usageTexts(u.usage);
+  if (detailRefs.u5El) detailRefs.u5El.textContent = u5;
+  if (detailRefs.uwEl) detailRefs.uwEl.textContent = uw;
+  if (detailRefs.uImgEl) {
+    detailRefs.uImgEl.textContent = uImg || "Картинки (5 ч): 0";
+    detailRefs.uImgEl.classList.toggle("hidden", !uImg && !u.perms?.image);
+  }
+  if (detailRefs.chatBtnText) detailRefs.chatBtnText.textContent = chatsBtnLabel(u);
+}
+
+function openUserDetail(u) {
+  detailUserId = u.id;
+  const self = u.id === me.id;
+  const isAdminUser = u.role === "admin";
+  const st = u.ban_status || "active";
+  const isBanned = st !== "active";
+  const isRejected = !isAdminUser && u.approval_status === "rejected";
+
+  $("#ud-avatar").textContent = u.username.slice(0, 1).toUpperCase();
+  $("#ud-username").textContent = u.username;
+  const [stCls, stLabel] = userStatusMeta(u);
+  const statusBadge = $("#ud-status");
+  statusBadge.className = `status-tag ${stCls}`;
+  statusBadge.textContent = self ? "Админ · это ты" : stLabel;
+  applyPresence($("#ud-presence"), u);
+
+  const [u5Text, uwText, uImgText] = usageTexts(u.usage);
+  const u5El = el("span", { text: u5Text });
+  const uwEl = el("span", { text: uwText });
+  const uImgEl = el("span", { class: (uImgText || u.perms?.image) ? "" : "hidden", text: uImgText || "Картинки (5 ч): 0" });
+  const chatBtnText = el("span", { text: chatsBtnLabel(u) });
+
+  // Группа 1: Чат и ИИ
+  let aiControl = null;
+  if (!isAdminUser && !self) {
+    if (isRejected) {
+      aiControl = el(
+        "div",
+        { class: "user-ai-row" },
+        el("span", { class: "user-ai-hint off", text: "Заявка на доступ отклонена" }),
+        el("button", {
+          class: "btn primary small",
+          type: "button",
+          onclick: async () => {
+            try {
+              const updated = await api(`/api/admin/users/${u.id}/approval`, {
+                method: "POST",
+                body: {
+                  approve: true,
+                  perm_think: u.perms?.think !== false,
+                  perm_image: Boolean(u.perms?.image),
+                  perm_image_hq: Boolean(u.perms?.image_hq),
+                  perm_voice: Boolean(u.perms?.voice),
+                  perm_yolo: Boolean(u.perms?.yolo),
+                  perm_stems: Boolean(u.perms?.stems),
+                  perm_api: Boolean(u.perms?.api),
+                  limit_5h: u.limit_5h,
+                  limit_week: u.limit_week,
+                  limit_images_5h: u.limit_images_5h,
+                },
+              });
+              Object.assign(u, updated);
+              toast(`Доступ для ${u.username} одобрен`);
+              openUserDetail(u);
+              loadAdmin(me, !$("#lock-toggle").checked);
+            } catch (e) {
+              toast(e.message, true);
+            }
+          },
+        }, icon("check", 14), "Одобрить доступ")
+      );
+    } else {
+      const aiBox = el("input", { type: "checkbox", checked: !u.ai_disabled });
+      const aiHint = el("span", {
+        class: `user-ai-hint${u.ai_disabled ? " off" : ""}`,
+        text: u.ai_disabled ? "Без бана · запросы заблокированы" : "Может писать в чат",
+      });
+      aiBox.addEventListener("change", async () => {
+        const disabled = !aiBox.checked;
+        if (!(await patch(u, { ai_disabled: disabled }))) {
+          aiBox.checked = !disabled;
+          return;
+        }
+        u.ai_disabled = disabled;
+        aiHint.textContent = disabled ? "Без бана · запросы заблокированы" : "Может писать в чат";
+        aiHint.classList.toggle("off", disabled);
+        syncOpenDetail(u);
+        refreshAdminQuiet();
+      });
+      aiControl = el("div", { class: "user-ai-row" }, el("label", { class: "switch" }, aiBox, el("span"), "Доступ к ИИ"), aiHint);
+    }
+  }
+
+  const swThink = permSwitch(u, "think", "Размышления");
+  const groupChat = el(
+    "section",
+    { class: "user-group" },
+    el("div", { class: "user-group-title", text: "Чат и ИИ" }),
+    aiControl,
+    swThink.node,
+    el("div", { class: "user-usage-bar" }, u5El, uwEl),
+    el(
+      "div",
+      { class: "grid-2" },
+      limitField(u, "limit_5h", "Лимит за 5 ч"),
+      limitField(u, "limit_week", "Лимит за неделю")
+    ),
+    el(
+      "div",
+      { class: "user-actions" },
+      el("button", {
+        class: "btn small", type: "button",
+        onclick: async () => {
+          try {
+            await api(`/api/admin/users/${u.id}/reset-usage`, { method: "POST", body: { scope: "5h" } });
+            toast("5-часовое окно сброшено");
+            await refreshAdminQuiet();
+          } catch (e) {
+            toast(e.message, true);
+          }
+        },
+      }, icon("refresh", 14), "Сброс 5 ч"),
+      el("button", {
+        class: "btn small", type: "button",
+        onclick: async () => {
+          try {
+            await api(`/api/admin/users/${u.id}/reset-usage`, { method: "POST", body: { scope: "all" } });
+            toast("Вся квота сброшена");
+            await refreshAdminQuiet();
+          } catch (e) {
+            toast(e.message, true);
+          }
+        },
+      }, icon("refresh", 14), "Сброс всего")
+    )
+  );
+
+  // Группа 2: Картинки (генерация + детальный режим + лимит картинок рядом)
+  const swImgHq = permSwitch(u, "image_hq", "Детальная генерация");
+  if (!isAdminUser && !u.perms?.image) {
+    swImgHq.input.disabled = true;
+  }
+  const swImg = permSwitch(u, "image", "Генерация картинок", {
+    onChanged: async (enabled) => {
+      if (!isAdminUser) {
+        swImgHq.input.disabled = !enabled;
+        if (!enabled && swImgHq.input.checked) {
+          swImgHq.input.checked = false;
+          await patch(u, { perm_image_hq: false });
+        }
+      }
+      uImgEl.classList.toggle("hidden", !enabled && !uImgText);
+    },
+  });
+  const groupImages = el(
+    "section",
+    { class: "user-group" },
+    el("div", { class: "user-group-title", text: "Картинки" }),
+    el("div", { class: "user-group-switches" }, swImg.node, swImgHq.node),
+    el("p", { class: "hint", text: "Если детальная генерация выключена — пользователю доступен только быстрый режим (до 20 шагов, компактный размер, без второго прохода)." }),
+    el("div", { class: "user-usage-bar" }, uImgEl),
+    limitField(u, "limit_images_5h", "Картинок за 5 ч", 1)
+  );
+
+  // Группа 3: Дополнительные режимы
+  const swVoice = permSwitch(u, "voice", "Звонок");
+  const swYolo = permSwitch(u, "yolo", "Зрение");
+  const swStems = permSwitch(u, "stems", "Стемы");
+  const groupExtra = el(
+    "section",
+    { class: "user-group" },
+    el("div", { class: "user-group-title", text: "Дополнительные режимы" }),
+    el("div", { class: "user-group-switches" }, swVoice.node, swYolo.node, swStems.node)
+  );
+
+  // Группа 4: Аккаунт и API
+  const role = el(
+    "select",
+    { disabled: self, "aria-label": `Роль ${u.username}` },
+    el("option", { value: "user", text: "гость (Claude)" }),
+    el("option", { value: "admin", text: "админ (NeuroHub)" })
+  );
+  role.value = u.role;
+  role.addEventListener("change", async () => {
+    if (await patch(u, { role: role.value })) {
+      openUserDetail(u);
+      loadAdmin(me, !$("#lock-toggle").checked);
+    }
+  });
+  const swApi = permSwitch(u, "api", "Отображение и доступ к API", { allowAdminToggle: true });
+
+  const groupAccount = el(
+    "section",
+    { class: "user-group" },
+    el("div", { class: "user-group-title", text: "Аккаунт и API" }),
+    el("label", { class: "field user-role-field" }, "Роль", role),
+    swApi.node,
+    el(
+      "div",
+      { class: "user-actions" },
+      el("button", {
+        class: "btn small", type: "button",
+        onclick: async () => {
+          const r = await ask({ title: `Новый пароль для ${u.username}`, fields: [{ name: "pw", type: "text", placeholder: "минимум 4 символа" }], ok: "Сменить" });
+          if (r?.pw) patch(u, { password: r.pw });
+        },
+      }, icon("key", 14), "Пароль"),
+      self ? null : (
+        isBanned
+          ? el("button", {
+              class: "btn small primary", type: "button",
+              onclick: async () => {
+                if (await setBanStatus(u, "active")) {
+                  openUserDetail(u);
+                  loadAdmin(me, !$("#lock-toggle").checked);
+                }
+              },
+            }, icon("play", 14), "Отозвать бан")
+          : el("button", {
+              class: "btn small danger", type: "button",
+              onclick: async () => {
+                if (await suspendPrompt(u)) {
+                  openUserDetail(u);
+                  loadAdmin(me, !$("#lock-toggle").checked);
+                }
+              },
+            }, icon("lock", 14), "Приостановить")
+      ),
+      self ? null : el("button", {
+        class: "btn small ghost danger-text", type: "button",
+        onclick: async () => {
+          if (!(await ask({ title: `Удалить ${u.username}?`, text: "Удалятся и все его чаты. Отменить нельзя.", ok: "Удалить", danger: true }))) return;
+          try {
+            await api(`/api/admin/users/${u.id}`, { method: "DELETE" });
+            $("#user-detail-dialog")?.close();
+            loadAdmin(me, !$("#lock-toggle").checked);
+          } catch (e) {
+            toast(e.message, true);
+          }
+        },
+      }, icon("trash", 14), "Удалить")
+    )
+  );
+
+  // Кнопка быстрого перехода к чатам и картинкам сверху
+  const topBar = el(
+    "div",
+    { class: "user-detail-top-actions" },
+    el("button", {
+      class: "btn block",
+      type: "button",
+      onclick: () => openUserChats(u),
+    }, icon("chat", 16), chatBtnText)
+  );
+
+  detailRefs = { u5El, uwEl, uImgEl, chatBtnText };
+  $("#ud-body").replaceChildren(topBar, groupChat, groupImages, groupExtra, groupAccount);
+  const dlg = $("#user-detail-dialog");
+  if (dlg && !dlg.open) dlg.showModal();
 }
 
 // ---------------- живой инспектор чатов ----------------

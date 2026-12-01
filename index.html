@@ -44,9 +44,15 @@
         <div class="logo big" data-brand-logo aria-hidden="true"></div>
         <h1 class="auth-title" data-brand-name>Claude</h1>
       </div>
+      <div class="segmented auth-mode-switch" id="auth-mode-switch" role="tablist" aria-label="Вход или регистрация">
+        <button type="button" data-auth-mode="login" aria-pressed="true">Вход</button>
+        <button type="button" data-auth-mode="register" aria-pressed="false">Регистрация</button>
+      </div>
       <p id="auth-hint" class="muted">Войдите в аккаунт Anthropic</p>
       <label class="field">Логин<input name="username" required minlength="2" maxlength="32" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Введите логин"></label>
       <label class="field">Пароль<input name="password" type="password" required minlength="4" autocomplete="current-password" placeholder="Введите пароль"></label>
+      <label class="field hidden" id="auth-confirm-wrap">Повторите пароль<input name="confirm_password" type="password" minlength="4" autocomplete="new-password" placeholder="Повторите пароль"></label>
+      <p id="auth-register-note" class="hint hidden">После регистрации доступ к ИИ откроется после проверки модератором.</p>
       <button class="btn primary block" type="submit" id="auth-submit">Продолжить</button>
       <p id="auth-error" class="form-error" role="alert"></p>
       <div id="auth-offline" class="offline-box hidden">
@@ -290,6 +296,7 @@
         </div>
         <button class="scroll-down hidden" id="btn-scroll-down" aria-label="Вниз"><span data-icon="arrowDown"></span></button>
         <form class="composer" id="composer">
+          <div class="approval-banner hidden" id="approval-banner" role="status"></div>
           <div class="quota-banner hidden" id="quota-banner" role="status"></div>
           <div class="composer-box embed" id="composer-box">
             <div class="att-row" id="att-row"></div>
@@ -381,20 +388,29 @@
 
               <div class="field">Формат
                 <div class="segmented" id="img-ratio" role="radiogroup" aria-label="Формат">
-                  <button type="button" data-size="832x1216" aria-pressed="true"><i class="ratio r-portrait"></i>Портрет</button>
-                  <button type="button" data-size="1024x1024"><i class="ratio r-square"></i>Квадрат</button>
-                  <button type="button" data-size="1216x832"><i class="ratio r-land"></i>Пейзаж</button>
-                  <button type="button" data-size="768x1344"><i class="ratio r-tall"></i>9:16</button>
+                  <button type="button" data-size="640x960" aria-pressed="true"><i class="ratio r-portrait"></i>Портрет</button>
+                  <button type="button" data-size="768x768"><i class="ratio r-square"></i>Квадрат</button>
+                  <button type="button" data-size="960x640"><i class="ratio r-land"></i>Пейзаж</button>
+                  <button type="button" data-size="576x960"><i class="ratio r-tall"></i>9:16</button>
                 </div>
+              </div>
+
+              <div class="img-mode-row hidden" id="img-detailed-row">
+                <label class="switch">
+                  <input type="checkbox" id="img-detailed">
+                  <span></span>Детальная генерация
+                </label>
+                <p class="hint" id="img-detailed-hint">Быстрый режим: до 20 шагов, компактный размер, без второго прохода.</p>
               </div>
 
               <details class="more">
                 <summary>Тонкие настройки</summary>
                 <div class="more-body">
+                  <p class="hint hidden" id="img-fast-hint">Быстрый режим: разрешение ограничено до 960 px, максимум 20 шагов, без апскейла и ADetailer.</p>
                   <div class="grid-2">
-                    <label class="field">Ширина<input id="img-width" type="number" inputmode="numeric" step="64" min="512" max="1536" value="832"></label>
-                    <label class="field">Высота<input id="img-height" type="number" inputmode="numeric" step="64" min="512" max="1536" value="1216"></label>
-                    <label class="field">Шаги<input id="img-steps" type="number" inputmode="numeric" min="4" max="60" value="28"></label>
+                    <label class="field">Ширина<input id="img-width" type="number" inputmode="numeric" step="64" min="512" max="960" value="640"></label>
+                    <label class="field">Высота<input id="img-height" type="number" inputmode="numeric" step="64" min="512" max="960" value="960"></label>
+                    <label class="field">Шаги<input id="img-steps" type="number" inputmode="numeric" min="4" max="20" value="20"></label>
                     <label class="field">CFG<input id="img-cfg" type="number" inputmode="decimal" step="0.5" min="1" max="15" value="6.5"></label>
                     <label class="field">Сэмплер
                       <select id="img-sampler">
@@ -406,7 +422,7 @@
                     </label>
                   </div>
                   <label class="field"><span>Seed <span class="muted">· пусто = случайный</span></span><input id="img-seed" type="number" inputmode="numeric" placeholder="-1"></label>
-                  <label class="switch"><input type="checkbox" id="img-adetailer"><span></span>ADetailer: исправлять лица</label>
+                  <label class="switch" id="img-adetailer-label"><input type="checkbox" id="img-adetailer"><span></span>ADetailer: исправлять лица</label>
                   <label class="switch" data-admin><input type="checkbox" id="img-direct"><span></span>Мой промпт как есть, без ИИ</label>
                   <label class="field" data-admin><span>Негативный промпт <span class="muted">· для прямого режима</span></span>
                     <textarea id="img-neg" rows="2" placeholder="blurry, lowres, bad anatomy…"></textarea>
@@ -684,6 +700,14 @@
             </div>
           </div>
 
+          <div class="card hidden" id="pending-users-card">
+            <div class="card-head">
+              <div class="card-title"><span class="card-ico" data-icon="clock"></span><div><h3>Заявки на доступ</h3><p class="hint">Новые регистрации. Настрой права и лимиты и выбери, разрешить ли доступ к ИИ.</p></div></div>
+              <span class="status-tag warn" id="pending-users-count">0</span>
+            </div>
+            <div id="pending-users-list" class="pending-users-list"></div>
+          </div>
+
           <div class="card hidden" id="appeals-card">
             <div class="card-head">
               <div class="card-title"><span class="card-ico" data-icon="shield"></span><div><h3>Апелляции на проверку</h3><p class="hint">Запросы от приостановленных пользователей.</p></div></div>
@@ -694,10 +718,10 @@
 
           <div class="card">
             <div class="card-head">
-              <div class="card-title"><span class="card-ico" data-icon="users"></span><div><h3>Пользователи</h3><p class="hint">Квоты в единицах нагрузки за 5 часов и за неделю (генерация 1.0, новый промпт 0.25, кэш 0.05). Пустое поле — без лимита.</p></div></div>
+              <div class="card-title"><span class="card-ico" data-icon="users"></span><div><h3>Пользователи</h3><p class="hint">Нажми на пользователя, чтобы открыть его права, лимиты и действия.</p></div></div>
               <button class="btn small" id="btn-add-user"><span data-icon="plus" data-size="15"></span>Добавить</button>
             </div>
-            <div id="users" class="users"></div>
+            <div id="users" class="users-list"></div>
           </div>
         </div>
       </section>
@@ -940,6 +964,27 @@
         <div class="insp-img-live hidden" id="insp-images-live"></div>
         <div class="insp-images-grid" id="insp-images-grid"></div>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Карточка управления выбранным пользователем (админка) -->
+  <dialog id="user-detail-dialog" class="sheet user-detail-sheet">
+    <div class="user-detail-wrap">
+      <div class="sheet-grip" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <div class="user-detail-head-ident">
+          <div class="avatar" id="ud-avatar">?</div>
+          <div class="user-detail-head-meta">
+            <div class="row">
+              <h2 id="ud-username">Пользователь</h2>
+              <span class="status-tag" id="ud-status">Активен</span>
+            </div>
+            <span class="user-presence" id="ud-presence"></span>
+          </div>
+        </div>
+        <button class="icon-btn" type="button" id="ud-close" aria-label="Закрыть"><span data-icon="close"></span></button>
+      </div>
+      <div class="sheet-body user-detail-body" id="ud-body"></div>
     </div>
   </dialog>
 
