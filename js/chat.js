@@ -6,12 +6,22 @@ import {
 } from "./ui.js";
 
 const DEFAULT_MODELS = [
-  { id: "mythos-5.5", name: "Mythos 5.5", full_name: "Claude Mythos 5.5" },
-  { id: "opus-5.5", name: "Opus 5.5", full_name: "Claude Opus 5.5" },
-  { id: "sonnet-5.5", name: "Sonnet 5.5", full_name: "Claude Sonnet 5.5" },
+  { id: "fable-8", name: "Fable 8", full_name: "Claude Fable 8" },
   { id: "fable-5.2", name: "Fable 5.2", full_name: "Claude Fable 5.2" },
+  { id: "opus-5.6", name: "Opus 5.6", full_name: "Claude Opus 5.6" },
+  { id: "sonnet-5.5", name: "Sonnet 5.5", full_name: "Claude Sonnet 5.5" },
   { id: "haiku-5.5", name: "Haiku 5.5", full_name: "Claude Haiku 5.5" },
 ];
+
+const LEGACY_MODEL_MIGRATION = {
+  "mythos-5.5": "fable-8",
+  "opus-5.5": "opus-5.6",
+};
+
+const LEGACY_MODEL_NAMES = {
+  "mythos-5.5": "Mythos 5.5",
+  "opus-5.5": "Opus 5.5",
+};
 
 const EFFORT_INFO = {
   low: { idx: 0, label: "Low", hint: "Low" },
@@ -21,8 +31,9 @@ const EFFORT_INFO = {
 };
 
 function loadSavedModel() {
-  const v = localStorage.getItem("nh_model_v1");
-  return DEFAULT_MODELS.some((m) => m.id === v) ? v : "mythos-5.5";
+  const raw = localStorage.getItem("nh_model_v1");
+  const v = LEGACY_MODEL_MIGRATION[raw] || raw;
+  return DEFAULT_MODELS.some((m) => m.id === v) ? v : "fable-8";
 }
 
 function loadSavedEffort() {
@@ -44,12 +55,22 @@ const S = {
   think: localStorage.getItem("nh_think_v2") === "1",
   isAdmin: false,
   generatingChats: new Set(),
+  // синхронная блокировка на время POST /api/chats и до старта стрима - не даёт продублировать сообщение быстрыми тапами
+  sending: false,
+  navSeq: 0,
   viewAbort: null,
   streamingChatId: null,
   filter: "",
   onUsage: () => {},
   onDraining: () => {},
 };
+
+function genClientId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 const E = {};
 
 export function getSelectedModel() {
@@ -57,7 +78,9 @@ export function getSelectedModel() {
 }
 
 function modelById(id) {
-  return S.models.find((m) => m.id === id) || null;
+  const found = S.models.find((m) => m.id === id);
+  if (found) return found;
+  return LEGACY_MODEL_NAMES[id] ? { id, name: LEGACY_MODEL_NAMES[id] } : null;
 }
 
 export function setChatRole(role) {
@@ -219,13 +242,14 @@ export function initChat({ onUsage, onDraining }) {
   $("#btn-claude-new-chat")?.addEventListener("click", () => newChat());
   E.form.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (S.sending) return;
     isCurrentGenerating() ? stopCurrent() : send();
   });
   E.input.addEventListener("keydown", (e) => {
     // на телефоне Enter - перенос строки, отправка кнопкой
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !isMobile()) {
       e.preventDefault();
-      if (!isCurrentGenerating()) send();
+      if (!S.sending && !isCurrentGenerating()) send();
     }
   });
   E.input.addEventListener("input", () => {
@@ -334,10 +358,11 @@ function isCurrentGenerating() {
 
 function syncSend() {
   const busy = isCurrentGenerating();
+  const locking = S.sending && !busy;
   setIcon(E.send, busy ? "stop" : "arrowUp", 18);
   E.send.setAttribute("aria-label", busy ? "Остановить" : "Отправить");
   E.send.classList.toggle("stop", busy);
-  E.send.disabled = !busy && !E.input.value.trim() && !S.pending.some((p) => p.meta);
+  E.send.disabled = locking || (!busy && !E.input.value.trim() && !S.pending.some((p) => p.meta));
 }
 
 function autosize() {
@@ -490,6 +515,7 @@ async function deleteChat(c) {
 
 export function newChat(focus = true) {
   // смена чата не прерывает фоновую генерацию в прошлом чате
+  S.navSeq++;
   detachViewStream();
   S.chatId = null;
   S.messages = [];
@@ -505,6 +531,7 @@ async function openChat(id, showChatMode = true) {
   if (showChatMode) window.dispatchEvent(new CustomEvent("nh:open-chat-mode"));
   if (S.chatId === id && S.streamingChatId === id) return;
   // отключаемся только от просмотра старого стрима, но не останавливаем модель
+  S.navSeq++;
   detachViewStream();
   S.chatId = id;
   renderList();
@@ -782,33 +809,43 @@ async function rewindTo(m, idx) {
 }
 
 async function editAndRegenerate(m, idx, text) {
-  if (isCurrentGenerating()) return;
-  if (m.id) {
-    try {
+  if (S.sending || isCurrentGenerating()) return;
+  S.sending = true;
+  syncSend();
+  try {
+    if (m.id) {
       await api(`/api/chats/${S.chatId}/messages/${m.id}/after`, { method: "DELETE" });
-    } catch (e) {
-      return toast(e.message, true);
     }
+    S.messages = S.messages.slice(0, idx);
+    renderMessages(false);
+  } catch (e) {
+    S.sending = false;
+    syncSend();
+    return toast(e.message, true);
   }
-  S.messages = S.messages.slice(0, idx);
-  renderMessages(false);
+  S.sending = false;
   await send({ content: text, attachments: m.attachments || [] });
 }
 
 async function regenerate(asstIdx, mode) {
-  if (isCurrentGenerating()) return;
+  if (S.sending || isCurrentGenerating()) return;
   let u = asstIdx - 1;
   while (u >= 0 && S.messages[u].role !== "user") u--;
   if (u < 0) return;
   const userMsg = S.messages[u];
   if (!userMsg.id) return toast("Обнови чат и попробуй снова");
+  S.sending = true;
+  syncSend();
   try {
     await api(`/api/chats/${S.chatId}/messages/${userMsg.id}/rewind`, { method: "DELETE" });
+    S.messages = S.messages.slice(0, u + 1);
+    renderMessages(false);
   } catch (e) {
+    S.sending = false;
+    syncSend();
     return toast(e.message, true);
   }
-  S.messages = S.messages.slice(0, u + 1);
-  renderMessages(false);
+  S.sending = false;
   await send({ content: userMsg.content, attachments: userMsg.attachments || [], reuse: true, mode });
 }
 
@@ -852,62 +889,83 @@ function renderPending() {
 
 // ---------------- отправка и переподключение к фоновому стриму ----------------
 async function send(resend) {
-  if (isCurrentGenerating()) return;
+  if (S.sending || isCurrentGenerating()) return;
   closeComposerMenus();
   const content = resend ? resend.content : E.input.value.trim();
   if (!resend && S.pending.some((p) => p.loading)) return toast("Подожди, файл ещё загружается");
   const atts = resend ? resend.attachments : S.pending.filter((p) => p.meta).map((p) => p.meta);
   if (!content && !atts.length) return;
 
-  if (!S.chatId) {
-    try {
-      const chat = await api("/api/chats", { method: "POST" });
-      S.chatId = chat.id;
+  // блокируем повторную отправку синхронно до любого await (иначе быстрые тапы на старте нового чата создают дубли)
+  S.sending = true;
+  syncSend();
+  const navToken = S.navSeq;
+  let handedOff = false;
+
+  try {
+    if (!S.chatId) {
+      const chat = await api("/api/chats", {
+        method: "POST",
+        headers: { "X-Idempotency-Key": genClientId() },
+        retryNetwork: true,
+      });
       S.chats.unshift(chat);
       renderList();
-    } catch (e) {
-      return toast(e.message, true);
+      if (navToken !== S.navSeq) return;
+      S.chatId = chat.id;
+    }
+
+    const curChat = S.chats.find((x) => x.id === S.chatId);
+    if (curChat && curChat.title === "Новый чат" && !resend?.reuse) {
+      // сразу показываем заголовок чата в сайдбаре, чтобы при переключении чата не висело "Новый чат"
+      curChat.title = (content || (atts[0]?.name ?? "Чат")).replace(/\n/g, " ").slice(0, 60);
+      renderList();
+    }
+    if (!resend) {
+      E.input.value = "";
+      autosize();
+      S.pending = [];
+      renderPending();
+    }
+    E.view?.classList.remove("is-empty");
+    E.empty.classList.add("hidden");
+    E.thread.classList.remove("hidden");
+
+    let userMsg;
+    let userNode = null;
+    if (resend?.reuse) {
+      userMsg = S.messages[S.messages.length - 1];
+    } else {
+      userMsg = { id: null, role: "user", content, attachments: atts };
+      S.messages.push(userMsg);
+      userNode = userEl(userMsg, S.messages.length - 1, true);
+      E.thread.append(userNode);
+    }
+    syncTitle();
+
+    const chatId = S.chatId;
+    const payload = {
+      content,
+      attachments: atts.map((a) => a.id),
+      web_search: S.web,
+      think: S.think,
+      model: S.model,
+      effort: S.effort,
+      reuse_last_user: Boolean(resend?.reuse),
+      regen_mode: resend?.mode && resend.mode !== "retry" ? resend.mode : null,
+      client_msg_id: genClientId(),
+    };
+
+    handedOff = true;
+    await runStreamView({ chatId, userMsg, userNode, startPayload: payload, contentBackup: resend ? null : content });
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (!handedOff) {
+      S.sending = false;
+      syncSend();
     }
   }
-  const curChat = S.chats.find((x) => x.id === S.chatId);
-  if (curChat && curChat.title === "Новый чат" && !resend?.reuse) {
-    // сразу показываем заголовок чата в сайдбаре, чтобы при переключении чата не висело "Новый чат"
-    curChat.title = (content || (atts[0]?.name ?? "Чат")).replace(/\n/g, " ").slice(0, 60);
-    renderList();
-  }
-  if (!resend) {
-    E.input.value = "";
-    autosize();
-    S.pending = [];
-    renderPending();
-  }
-  E.view?.classList.remove("is-empty");
-  E.empty.classList.add("hidden");
-  E.thread.classList.remove("hidden");
-
-  let userMsg;
-  if (resend?.reuse) {
-    userMsg = S.messages[S.messages.length - 1];
-  } else {
-    userMsg = { id: null, role: "user", content, attachments: atts };
-    S.messages.push(userMsg);
-    E.thread.append(userEl(userMsg, S.messages.length - 1, true));
-  }
-  syncTitle();
-
-  const chatId = S.chatId;
-  const payload = {
-    content,
-    attachments: atts.map((a) => a.id),
-    web_search: S.web,
-    think: S.think,
-    model: S.model,
-    effort: S.effort,
-    reuse_last_user: Boolean(resend?.reuse),
-    regen_mode: resend?.mode && resend.mode !== "retry" ? resend.mode : null,
-  };
-
-  await runStreamView({ chatId, userMsg, startPayload: payload, contentBackup: resend ? null : content });
 }
 
 async function attachToRunningChat(chatId) {
@@ -917,15 +975,16 @@ async function attachToRunningChat(chatId) {
   E.thread.classList.remove("hidden");
   syncTitle();
   const lastUser = [...S.messages].reverse().find((m) => m.role === "user") || null;
-  await runStreamView({ chatId, userMsg: lastUser, startPayload: null, contentBackup: null });
+  await runStreamView({ chatId, userMsg: lastUser, userNode: null, startPayload: null, contentBackup: null });
 }
 
-async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
+async function runStreamView({ chatId, userMsg, userNode = null, startPayload, contentBackup }) {
   detachViewStream();
   const abort = new AbortController();
   S.viewAbort = abort;
   S.streamingChatId = chatId;
   S.generatingChats.add(chatId);
+  S.sending = false;
   S.onDraining(true);
   renderList();
   syncSend();
@@ -959,6 +1018,9 @@ async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
   let finishedOnServer = false;
   let syncNeeded = false;
   let failed = false;
+  let receivedServerEvent = false;
+  let serverNotFound = false;
+  let rolledBack = false;
 
   const stopThinkTimer = () => {
     if (thinkTick) {
@@ -1011,9 +1073,13 @@ async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
   const onEvent = (ev) => {
     switch (ev.type) {
       case "start":
+        receivedServerEvent = true;
+        serverNotFound = false;
         if (userMsg && ev.user_message_id) userMsg.id = ev.user_message_id;
         break;
       case "snapshot":
+        receivedServerEvent = true;
+        serverNotFound = false;
         if (userMsg && ev.user_message_id) userMsg.id = ev.user_message_id;
         view.setStatus(ev.status || "");
         asst.content = ev.content || "";
@@ -1035,12 +1101,14 @@ async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
         paintNow();
         break;
       case "status":
+        receivedServerEvent = true;
         view.setStatus(ev.text || "");
         break;
       case "usage_live":
         if (ev.usage) S.onUsage(ev.usage, { live: true });
         break;
       case "thinking":
+        receivedServerEvent = true;
         view.setStatus("");
         thinkingActive = Boolean(ev.active);
         if (ev.phase) thinkPhase = ev.phase;
@@ -1059,6 +1127,7 @@ async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
         paintNow();
         break;
       case "reasoning":
+        receivedServerEvent = true;
         view.setStatus("");
         asst.has_thinking = true;
         if (S.isAdmin) {
@@ -1075,6 +1144,7 @@ async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
         }
         break;
       case "content":
+        receivedServerEvent = true;
         view.setStatus("");
         if (!asst.content && (asst.reasoning || thinkingActive)) {
           stopThinkTimer();
@@ -1089,6 +1159,7 @@ async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
         schedulePaint();
         break;
       case "tool":
+        receivedServerEvent = true;
         lastChip = view.addTool(ev.name, ev.args || {});
         asst.tools.push({ name: ev.name, args: ev.args || {} });
         break;
@@ -1096,6 +1167,7 @@ async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
         if (lastChip) lastChip.title = ev.preview || "";
         break;
       case "done":
+        receivedServerEvent = true;
         finishedOnServer = true;
         thinkingActive = false;
         stopThinkTimer();
@@ -1108,11 +1180,16 @@ async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
         S.onDraining(false);
         if (ev.usage) S.onUsage(ev.usage, { live: false });
         break;
+      case "not_found":
+        // сервер не получал это сообщение - reconnectLoop повторит POST с тем же client_msg_id
+        serverNotFound = true;
+        break;
       case "sync":
         finishedOnServer = true;
         syncNeeded = true;
         break;
       case "error":
+        receivedServerEvent = true;
         finishedOnServer = true;
         failed = true;
         thinkingActive = false;
@@ -1126,32 +1203,63 @@ async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
   try {
     if (startPayload) {
       try {
-        await stream(`/api/chats/${chatId}/messages`, startPayload, onEvent, abort.signal);
+        await stream(`/api/chats/${chatId}/messages`, startPayload, onEvent, abort.signal, { retryNetwork: true });
       } catch (err) {
         if (err.name === "AbortError" || err.status) throw err;
-        await reconnectLoop(chatId, onEvent, abort.signal, () => finishedOnServer);
+        await reconnectLoop({
+          chatId,
+          onEvent,
+          signal: abort.signal,
+          isDone: () => finishedOnServer,
+          startPayload,
+          hasServerAck: () => receivedServerEvent && !serverNotFound,
+          onResetNotFound: () => { serverNotFound = false; },
+        });
       }
     } else {
-      await reconnectLoop(chatId, onEvent, abort.signal, () => finishedOnServer, true);
+      await reconnectLoop({
+        chatId,
+        onEvent,
+        signal: abort.signal,
+        isDone: () => finishedOnServer,
+        immediateFirst: true,
+      });
     }
 
     if (!finishedOnServer && !abort.signal.aborted) {
-      await reconnectLoop(chatId, onEvent, abort.signal, () => finishedOnServer, true);
+      await reconnectLoop({
+        chatId,
+        onEvent,
+        signal: abort.signal,
+        isDone: () => finishedOnServer,
+        immediateFirst: true,
+        startPayload,
+        hasServerAck: () => receivedServerEvent && !serverNotFound,
+        onResetNotFound: () => { serverNotFound = false; },
+      });
     }
   } catch (e) {
     if (e.name !== "AbortError") {
       failed = true;
       finishedOnServer = true;
-      view.error(e.message || "Не удалось подключиться к серверу");
-      if (e.status && !userMsg?.id && contentBackup) {
-        S.messages.pop();
-        E.input.value = contentBackup;
-        autosize();
+      const errText = e.message || "Не удалось подключиться к серверу";
+      if (!userMsg?.id && !receivedServerEvent && contentBackup) {
+        rolledBack = true;
+        if (S.messages[S.messages.length - 1] === userMsg) S.messages.pop();
+        userNode?.remove();
+        view.root.remove();
+        if (!E.input.value.trim()) {
+          E.input.value = contentBackup;
+          autosize();
+        }
         if (!S.messages.length) {
           E.view?.classList.add("is-empty");
           E.empty.classList.remove("hidden");
           E.thread.classList.add("hidden");
         }
+        toast(errText, true);
+      } else {
+        view.error(errText);
       }
     }
   } finally {
@@ -1168,7 +1276,13 @@ async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
     }
     syncSend();
 
-    if (S.chatId !== chatId) return;
+    if (abort.signal.aborted && !finishedOnServer) {
+      view.root.remove();
+      markLast();
+      return;
+    }
+
+    if (S.chatId !== chatId || rolledBack) return;
 
     if (syncNeeded) {
       await reloadQuiet(chatId);
@@ -1189,8 +1303,17 @@ async function runStreamView({ chatId, userMsg, startPayload, contentBackup }) {
   }
 }
 
-async function reconnectLoop(chatId, onEvent, signal, isDone, immediateFirst = false) {
-  const delays = immediateFirst ? [0, 900, 1800, 3000, 4500] : [900, 1800, 3000, 4500];
+async function reconnectLoop({
+  chatId,
+  onEvent,
+  signal,
+  isDone,
+  immediateFirst = false,
+  startPayload = null,
+  hasServerAck = () => true,
+  onResetNotFound = null,
+}) {
+  const delays = immediateFirst ? [0, 700, 1500, 2800, 4500] : [700, 1500, 2800, 4500];
   let lastErr = null;
   for (const ms of delays) {
     if (signal.aborted || isDone()) return;
@@ -1200,7 +1323,15 @@ async function reconnectLoop(chatId, onEvent, signal, isDone, immediateFirst = f
       await resolveApiBase(true).catch(() => {});
     }
     try {
-      await streamGet(`/api/chats/${chatId}/stream`, onEvent, signal);
+      if (startPayload && !hasServerAck()) {
+        onResetNotFound?.();
+        await stream(`/api/chats/${chatId}/messages`, startPayload, onEvent, signal, { retryNetwork: true });
+      } else {
+        const q = startPayload?.client_msg_id
+          ? `?client_msg_id=${encodeURIComponent(startPayload.client_msg_id)}`
+          : "";
+        await streamGet(`/api/chats/${chatId}/stream${q}`, onEvent, signal);
+      }
       if (isDone() || signal.aborted) return;
     } catch (err) {
       if (err.name === "AbortError" || err.status) throw err;

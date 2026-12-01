@@ -564,42 +564,12 @@ details.more[open] > summary::before { transform: rotate(45deg); }
   transition: opacity 200ms ease;
 }
 .quota-box.is-draining .quota-fill::after,
-.live-quota-bar.is-draining .lq-fill::after,
 .usage-card.is-draining .quota-fill::after {
   opacity: 1;
   animation: quota-sheen 1.45s var(--ease-smooth) infinite;
 }
 .quota-fill.warn { background: var(--warn); }
 .quota-fill.full { background: var(--danger); }
-
-/* минималистичная строка живого расхода квоты прямо над полем ввода (без рамок и визуального шума) */
-.live-quota-bar {
-  width: 100%; max-width: var(--content-w); margin: 0 auto 6px; padding: 2px 8px;
-  border: 0; background: transparent;
-  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
-  color: var(--muted); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums;
-  opacity: .68;
-  transition: opacity 220ms var(--ease-smooth), color 200ms ease;
-}
-.live-quota-bar.is-draining { opacity: 1; color: var(--accent-text); }
-.live-quota-bar.warn { opacity: .95; color: var(--warn); }
-.live-quota-bar.full { opacity: 1; color: var(--danger); }
-.lq-title { font-weight: 400; }
-.lq-track { position: relative; width: 56px; height: 3px; border-radius: var(--r-full); background: var(--surface-3); overflow: hidden; flex-shrink: 0; }
-.lq-fill {
-  position: relative; display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--accent);
-  transform-origin: left center; transform: scaleX(var(--p, 0));
-  transition: background-color 220ms ease;
-  overflow: hidden;
-}
-.lq-fill::after {
-  content: ""; position: absolute; inset: 0; opacity: 0; pointer-events: none;
-  background: linear-gradient(90deg, transparent 0%, oklch(1 0 0 / .45) 50%, transparent 100%);
-  transform: translateX(-100%);
-}
-.lq-fill.warn { background: var(--warn); }
-.lq-fill.full { background: var(--danger); }
-.lq-label { min-width: 32px; text-align: right; }
 
 .quota-banner {
   max-width: var(--content-w); margin: 0 auto 10px; padding: 10px 14px;
@@ -1361,7 +1331,6 @@ dialog.sheet form { display: flex; flex-direction: column; max-height: inherit; 
   .model-opt-btn:hover { background-color: var(--surface-2); color: var(--text); }
   .model-think-row:hover { background-color: var(--surface-2); }
   .effort-seg button:not([aria-pressed="true"]):hover { color: var(--text); }
-  .live-quota-bar:hover { opacity: 1; color: var(--text-2); }
   .profile-trigger:hover { background-color: var(--surface-2); }
   .pop-item:hover { background-color: var(--surface-2); color: var(--text); }
   .pop-item.danger:hover { background-color: var(--danger-soft); color: var(--danger); }
@@ -1447,7 +1416,6 @@ dialog.sheet form { display: flex; flex-direction: column; max-height: inherit; 
   .hello-mark { width: 38px; height: 38px; }
   .hello { font-size: 27px; }
   .composer { display: flex; flex-direction: column; padding: 0 12px calc(12px + var(--safe-b)); }
-  .live-quota-bar { padding: 0 6px 4px; margin-bottom: 4px; }
   .composer-box { width: 100%; padding: 10px 10px 8px; border-radius: 24px; }
   .composer-box > textarea { margin: 2px 6px 10px; max-height: 150px; }
   .composer-bar { min-width: 0; gap: 4px; }

@@ -779,17 +779,19 @@ function renderInspChatList(chats) {
 }
 
 const MODEL_LABELS = {
+  "fable-8": "Claude Fable 8",
+  "fable-5.2": "Claude Fable 5.2",
+  "opus-5.6": "Claude Opus 5.6",
+  "sonnet-5.5": "Claude Sonnet 5.5",
+  "haiku-5.5": "Claude Haiku 5.5",
   "mythos-5.5": "Claude Mythos 5.5",
   "opus-5.5": "Claude Opus 5.5",
-  "sonnet-5.5": "Claude Sonnet 5.5",
-  "fable-5.2": "Claude Fable 5.2",
-  "haiku-5.5": "Claude Haiku 5.5",
 };
 
 function buildInspMsgNode(m, username, isLive = false) {
   const isUser = !isLive && m.role === "user";
   const box = el("div", { class: `insp-msg${isUser ? " user" : ""}${isLive ? " live" : ""}` });
-  const asstName = MODEL_LABELS[m.model] || "Claude Mythos 5.5";
+  const asstName = MODEL_LABELS[m.model] || "Claude Fable 8";
   const asstLabel = m.effort ? `${asstName} · ${m.effort}` : asstName;
   box.append(
     el(

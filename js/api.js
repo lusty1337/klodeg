@@ -94,38 +94,89 @@ function looksLikeStaleTunnel(res) {
   return false;
 }
 
-async function refreshTunnelAndRetry(path, init) {
-  if (!window.NEUROHUB_ENDPOINT_JSON || localStorage.getItem("nh_api")) return null;
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException("Aborted", "AbortError"));
+    const t = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function normalizeNetworkError(err) {
+  if (!err || err.name === "AbortError" || err.status) return err;
+  const msg = String(err.message || "");
+  if (/load failed|failed to fetch|networkerror|network request failed/i.test(msg)) {
+    return new Error("Нет связи с сервером — попробуй ещё раз");
+  }
+  return err;
+}
+
+async function refreshTunnelBase() {
+  if (!window.NEUROHUB_ENDPOINT_JSON || localStorage.getItem("nh_api")) return false;
   const prev = currentBase;
   await resolveApiBase(true);
-  if (currentBase && currentBase !== prev) {
-    return fetch(currentBase + path, init);
-  }
-  return null;
+  return Boolean(currentBase && currentBase !== prev);
 }
 
-async function fetchWithRetry(path, init) {
-  try {
-    const res = await fetch(currentBase + path, init);
-    if (looksLikeStaleTunnel(res)) {
-      const retried = await refreshTunnelAndRetry(path, init);
-      if (retried) return retried;
+async function fetchWithRetry(path, init, { retryNetwork = false } = {}) {
+  const method = (init?.method || "GET").toUpperCase();
+  const canRetry = retryNetwork || method === "GET" || method === "HEAD" || method === "OPTIONS" || method === "DELETE";
+  // iOS Safari часто отдаёт "Load failed" при отправке в протухший keep-alive сокет туннеля:
+  // повторный запрос открывает свежее соединение и проходит сразу, даже если URL туннеля не менялся
+  const backoffs = canRetry ? [280, 750] : [];
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await fetch(currentBase + path, init);
+      if (looksLikeStaleTunnel(res)) {
+        const changed = await refreshTunnelBase();
+        if (changed) {
+          return fetch(currentBase + path, init);
+        }
+        if (attempt < backoffs.length) {
+          await sleep(backoffs[attempt], init?.signal);
+          continue;
+        }
+      }
+      return res;
+    } catch (err) {
+      if (err.name === "AbortError") throw err;
+      const changed = await refreshTunnelBase().catch(() => false);
+      if (changed) {
+        try {
+          return await fetch(currentBase + path, init);
+        } catch (retryErr) {
+          if (retryErr.name === "AbortError") throw retryErr;
+          err = retryErr;
+        }
+      }
+      if (attempt < backoffs.length) {
+        await sleep(backoffs[attempt], init?.signal);
+        continue;
+      }
+      throw normalizeNetworkError(err);
     }
-    return res;
-  } catch (err) {
-    if (err.name === "AbortError") throw err;
-    const retried = await refreshTunnelAndRetry(path, init);
-    if (retried) return retried;
-    throw err;
   }
 }
 
-export async function api(path, { method = "GET", body } = {}) {
-  const res = await fetchWithRetry(path, {
-    method,
-    headers: headers(body !== undefined ? { "Content-Type": "application/json" } : {}),
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+export async function api(path, { method = "GET", body, headers: extraHeaders, retryNetwork = false } = {}) {
+  const baseHeaders = body !== undefined ? { "Content-Type": "application/json" } : {};
+  const res = await fetchWithRetry(
+    path,
+    {
+      method,
+      headers: headers({ ...baseHeaders, ...(extraHeaders || {}) }),
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    },
+    { retryNetwork }
+  );
   return handle(res);
 }
 
@@ -180,24 +231,32 @@ async function readSse(res, onEvent) {
   if (buf.trim()) flush(buf);
 }
 
-export async function stream(path, body, onEvent, signal) {
-  const res = await fetchWithRetry(path, {
-    method: "POST",
-    headers: headers({ "Content-Type": "application/json" }),
-    body: JSON.stringify(body),
-    signal,
-  });
+export async function stream(path, body, onEvent, signal, { retryNetwork = false } = {}) {
+  const res = await fetchWithRetry(
+    path,
+    {
+      method: "POST",
+      headers: headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+      signal,
+    },
+    { retryNetwork }
+  );
   if (!res.ok) return handle(res);
   await readSse(res, onEvent);
 }
 
 export async function streamGet(path, onEvent, signal) {
   // POST вместо GET, чтобы Cloudflare/прокси не буферизовали SSE при переподключении к генерации
-  const res = await fetchWithRetry(path, {
-    method: "POST",
-    headers: headers(),
-    signal,
-  });
+  const res = await fetchWithRetry(
+    path,
+    {
+      method: "POST",
+      headers: headers(),
+      signal,
+    },
+    { retryNetwork: true }
+  );
   if (!res.ok) return handle(res);
   await readSse(res, onEvent);
 }

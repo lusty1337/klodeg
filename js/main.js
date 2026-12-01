@@ -538,16 +538,6 @@ function applyQuotaVisuals(p5, pw) {
     fw.className = quotaFillClass(pw);
     fw.style.setProperty("--p", String(Math.min(1, pw / 100)));
   }
-  const pill = $("#topbar-quota");
-  if (pill && !pill.classList.contains("hidden")) {
-    const mainP = u.limit_5h != null ? p5 : pw;
-    const lqFill = $("#lq-fill");
-    lqFill.className = quotaFillClass(mainP, "lq-fill");
-    lqFill.style.setProperty("--p", String(Math.min(1, mainP / 100)));
-    $("#lq-label").textContent = fmtPctText(mainP, live);
-    pill.classList.toggle("warn", mainP >= 80 && mainP < 100);
-    pill.classList.toggle("full", mainP >= 100);
-  }
   // обновляем полосы в открытых настройках на месте без перестройки DOM
   const s5Fill = $("#settings-q-5h-fill");
   if (s5Fill) {
@@ -587,7 +577,6 @@ function setQuotaDraining(on) {
   if (quotaAnim.draining === next) return;
   quotaAnim.draining = next;
   $("#quota-box")?.classList.toggle("is-draining", next);
-  $("#topbar-quota")?.classList.toggle("is-draining", next);
   $("#settings-usage-card")?.classList.toggle("is-draining", next);
   if (state.usage && quotaAnim.cur5h !== null) {
     applyQuotaVisuals(quotaAnim.cur5h, quotaAnim.curWeek);
@@ -645,19 +634,16 @@ function renderUsageSettingsCard(u) {
 function updateUsage(u, { live = false } = {}) {
   state.usage = u;
   const box = $("#quota-box");
-  const pill = $("#topbar-quota");
   const banner = $("#quota-banner");
   const isAdmin = state.user?.role === "admin";
   if (!u || isAdmin || (u.limit_5h == null && u.limit_week == null)) {
     box.classList.add("hidden");
-    pill?.classList.add("hidden");
     banner.classList.add("hidden");
     renderUsageSettingsCard(u);
     return;
   }
 
   box.classList.remove("hidden");
-  pill?.classList.remove("hidden");
   const row5 = $("#quota-row-5h");
   const rowW = $("#quota-row-week");
   row5.classList.toggle("hidden", u.limit_5h == null);
@@ -691,8 +677,6 @@ function updateUsage(u, { live = false } = {}) {
     }
   }
 }
-
-$("#topbar-quota")?.addEventListener("click", () => openSettings("usage"));
 
 function updateLock(locked, userDisabled = Boolean(state.user?.ai_disabled)) {
   state.aiLocked = locked;
