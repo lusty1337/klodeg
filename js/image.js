@@ -1,5 +1,5 @@
 // Режим «Картинки»: прогрев Forge (админ), Qwen + локальные .md гайды -> фоновая генерация Forge с автопереподключением и ретраем.
-import { api, upload, stream, streamGet, fileUrl, resolveApiBase } from "./api.js";
+import { api, uploadWithProgress, stream, streamGet, fileUrl, resolveApiBase } from "./api.js";
 import { $, $$, el, icon, setIcon, toast, lightbox, copyText, copyImage, openImageEditor, fmtReset, ask } from "./ui.js";
 
 let checkpoints = [];
@@ -19,6 +19,7 @@ let activeModelName = "";
 let lastFailedKind = null;
 let onUsage = () => {};
 
+const MAX_REF_PHOTOS = 5;
 const FAST_RATIOS = ["640x960", "768x768", "960x640", "576x960"];
 const DETAILED_RATIOS = ["832x1216", "1024x1024", "1216x832", "768x1344"];
 const FAST_MAX_STEPS = 20;
@@ -253,7 +254,7 @@ function canAttachPhoto() {
 function isImageFile(f) {
   if (!f) return false;
   if ((f.type || "").startsWith("image/")) return true;
-  return /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name || "");
+  return /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif|jfif)$/i.test(f.name || "");
 }
 
 function extractClipboardImages(dt) {
@@ -275,59 +276,157 @@ function extractClipboardImages(dt) {
   return out;
 }
 
+/** Сжимает тяжёлые фото с камеры телефона (>1600 px или >1.4 МБ) на клиенте, чтобы грузились за долю секунды. */
+async function prepareImageForUpload(file) {
+  const nameBase = (file.name || `photo_${Date.now()}.jpg`).replace(/\.[^.]+$/, "");
+  const ext = (file.type || "image/jpeg").split("/")[1]?.replace("jpeg", "jpg") || "jpg";
+  const fallback = file.name ? file : new File([file], `${nameBase}.${ext}`, { type: file.type || "image/jpeg" });
+  const needConvert = fallback.size > 1_400_000 || !/^image\/(jpeg|png|webp)$/i.test(fallback.type || "");
+  if (!needConvert) return fallback;
+
+  return new Promise((resolve) => {
+    const objUrl = URL.createObjectURL(fallback);
+    const img = new Image();
+    let done = false;
+    const finish = (res) => {
+      if (done) return;
+      done = true;
+      URL.revokeObjectURL(objUrl);
+      resolve(res);
+    };
+    const timer = setTimeout(() => finish(fallback), 5000);
+    img.onload = () => {
+      clearTimeout(timer);
+      try {
+        const maxSide = 1600;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (!w || !h) return finish(fallback);
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        w = Math.max(1, Math.round(w * scale));
+        h = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return finish(fallback);
+        ctx.drawImage(img, 0, 0, w, h);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob || blob.size === 0) return finish(fallback);
+            finish(new File([blob], `${nameBase}.jpg`, { type: "image/jpeg" }));
+          },
+          "image/jpeg",
+          0.9
+        );
+      } catch {
+        finish(fallback);
+      }
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      finish(fallback);
+    };
+    img.src = objUrl;
+  });
+}
+
+function updateRefProgressDom(tempId, pct) {
+  const node = $(`#img-ref-list [data-temp-id="${tempId}"]`);
+  if (!node) return;
+  const p = Math.max(0, Math.min(100, Math.round(pct)));
+  const lbl = node.querySelector(".img-ref-pct");
+  const bar = node.querySelector(".img-ref-prog > i");
+  if (lbl) lbl.textContent = `${p}%`;
+  if (bar) bar.style.width = `${p}%`;
+}
+
 async function uploadRefFiles(flist) {
   if (!flist || !flist.length) return;
-  const plusBtn = $("#btn-img-add-ref");
-  if (plusBtn) plusBtn.disabled = true;
-  let added = 0;
-  try {
-    for (const raw of flist) {
-      if (refPhotos.length >= 2) {
-        toast("Можно прикрепить максимум 2 фото");
-        break;
-      }
-      const ext = (raw.type || "image/png").split("/")[1]?.replace("jpeg", "jpg") || "png";
-      const f = raw.name ? raw : new File([raw], `photo_${Date.now()}.${ext}`, { type: raw.type || "image/png" });
-      try {
-        const att = await upload(f);
-        if (att.kind !== "image") {
-          toast("Можно прикреплять только изображения", true);
-          continue;
-        }
-        const [url, fullUrl] = await Promise.all([
-          fileUrl(att.id, "?thumb=1"),
-          fileUrl(att.id, "?preview=1").catch(() => null),
-        ]);
-        refPhotos.push({ id: att.id, name: att.name, url, fullUrl: fullUrl || url });
-        added++;
-      } catch (err) {
-        toast(err.message || "Не удалось загрузить фото", true);
-      }
-    }
-  } finally {
-    if (plusBtn) plusBtn.disabled = refPhotos.length >= 2;
+  const slotsLeft = MAX_REF_PHOTOS - refPhotos.length;
+  if (slotsLeft <= 0) {
+    toast(`Можно прикрепить максимум ${MAX_REF_PHOTOS} фото`);
+    return;
   }
+  const picked = [...flist];
+  if (picked.length > slotsLeft) {
+    toast(`Можно прикрепить максимум ${MAX_REF_PHOTOS} фото — загружаю первые ${slotsLeft}`);
+  }
+  const batch = picked.slice(0, slotsLeft);
+
+  const items = batch.map((raw) => {
+    const item = {
+      tempId: `tmp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      id: null,
+      name: raw.name || "photo.jpg",
+      url: null,
+      fullUrl: null,
+      blobUrl: null,
+      loading: true,
+      progress: 5,
+      abortCtrl: new AbortController(),
+      raw,
+    };
+    refPhotos.push(item);
+    return item;
+  });
   renderRefPhotos();
-  if (added === 1) toast("Фото прикреплено");
-  else if (added > 1) toast(`Прикреплено фото: ${added}`);
+
+  await Promise.all(
+    items.map(async (item) => {
+      try {
+        const prepared = await prepareImageForUpload(item.raw);
+        if (item.abortCtrl.signal.aborted) return;
+        item.name = prepared.name || item.name;
+        item.progress = 12;
+        updateRefProgressDom(item.tempId, 12);
+
+        const att = await uploadWithProgress(
+          prepared,
+          (pct) => {
+            const mapped = 12 + Math.round(pct * 0.88);
+            item.progress = mapped;
+            updateRefProgressDom(item.tempId, mapped);
+          },
+          "/api/upload",
+          { signal: item.abortCtrl.signal }
+        );
+        if (item.abortCtrl.signal.aborted) return;
+        if (att.kind !== "image") {
+          throw new Error("Можно прикреплять только изображения");
+        }
+        const localUrl = URL.createObjectURL(prepared);
+        item.id = att.id;
+        item.name = att.name || item.name;
+        item.blobUrl = localUrl;
+        item.url = localUrl;
+        item.fullUrl = localUrl;
+        item.loading = false;
+        item.progress = 100;
+        item.raw = null;
+        renderRefPhotos();
+      } catch (err) {
+        const idx = refPhotos.indexOf(item);
+        if (idx >= 0) refPhotos.splice(idx, 1);
+        if (item.blobUrl) URL.revokeObjectURL(item.blobUrl);
+        renderRefPhotos();
+        if (err.name !== "AbortError") {
+          toast(err.message || "Не удалось загрузить фото", true);
+        }
+      }
+    })
+  );
 }
 
 function renderRefPhotos() {
   const list = $("#img-ref-list");
   const counter = $("#img-ref-counter");
-  const tip = $("#img-composer-tip");
   const plusBtn = $("#btn-img-add-ref");
   const allow = canAttachPhoto();
-  if (plusBtn) plusBtn.disabled = refPhotos.length >= 2;
+  if (plusBtn) plusBtn.disabled = refPhotos.length >= MAX_REF_PHOTOS;
   if (counter) {
-    counter.textContent = `${refPhotos.length}/2`;
+    counter.textContent = `${refPhotos.length}/${MAX_REF_PHOTOS}`;
     counter.classList.toggle("hidden", !refPhotos.length || !allow);
-  }
-  if (tip) {
-    const isTouch = window.matchMedia?.("(pointer: coarse)")?.matches;
-    if (refPhotos.length >= 2) tip.textContent = "Прикреплено 2 фото (максимум)";
-    else if (refPhotos.length === 1) tip.textContent = isTouch ? "Можно добавить ещё одно фото" : "Можно добавить ещё 1 фото или вставить (Ctrl+V)";
-    else tip.textContent = isTouch ? "Прикрепи фото кнопкой «+»" : "Прикрепи фото кнопкой «+» или вставь (Ctrl+V)";
   }
   if (!list) return;
   if (!allow || !refPhotos.length) {
@@ -335,8 +434,36 @@ function renderRefPhotos() {
     return;
   }
   list.replaceChildren(
-    ...refPhotos.map((rf, idx) =>
-      el(
+    ...refPhotos.map((rf) => {
+      const delBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "img-ref-del",
+          title: rf.loading ? "Отменить загрузку" : "Убрать фото",
+          "aria-label": rf.loading ? "Отменить загрузку" : "Убрать фото",
+          onclick: (e) => {
+            e.stopPropagation();
+            if (rf.loading) rf.abortCtrl?.abort();
+            if (rf.blobUrl) URL.revokeObjectURL(rf.blobUrl);
+            const curIdx = refPhotos.indexOf(rf);
+            if (curIdx >= 0) refPhotos.splice(curIdx, 1);
+            renderRefPhotos();
+          },
+        },
+        icon("close", 11)
+      );
+      if (rf.loading) {
+        const pct = Math.max(0, Math.min(100, Math.round(rf.progress || 0)));
+        return el(
+          "div",
+          { class: "img-ref-thumb is-loading", "data-temp-id": rf.tempId },
+          el("span", { class: "img-ref-pct", text: `${pct}%` }),
+          el("div", { class: "img-ref-prog" }, el("i", { style: `width:${pct}%` })),
+          delBtn
+        );
+      }
+      return el(
         "div",
         { class: "img-ref-thumb" },
         el("img", {
@@ -345,19 +472,9 @@ function renderRefPhotos() {
           title: rf.name,
           onclick: () => lightbox(rf.fullUrl || rf.url, { alt: rf.name }),
         }),
-        el("button", {
-          type: "button",
-          class: "img-ref-del",
-          title: "Убрать фото",
-          "aria-label": "Убрать фото",
-          onclick: (e) => {
-            e.stopPropagation();
-            refPhotos.splice(idx, 1);
-            renderRefPhotos();
-          },
-        }, icon("close", 11))
-      )
-    )
+        delBtn
+      );
+    })
   );
 }
 
@@ -847,6 +964,7 @@ async function startWarmup() {
 async function start() {
   const text = $("#img-request").value.trim();
   if (!text) return toast("Опиши, что нарисовать");
+  if (refPhotos.some((r) => r.loading)) return toast("Дождись завершения загрузки фото");
   const seedRaw = $("#img-seed").value.trim();
   const detailed = isDetailedActive();
   let width = Number($("#img-width").value) || (detailed ? 1024 : 768);
@@ -871,7 +989,7 @@ async function start() {
     clip_skip: 2,
     seed: seedRaw === "" ? -1 : Number(seedRaw),
     adetailer: detailed ? Boolean($("#img-adetailer").checked) : false,
-    ref_attachments: canAttachPhoto() ? refPhotos.map((r) => r.id) : [],
+    ref_attachments: canAttachPhoto() ? refPhotos.filter((r) => r.id && !r.loading).map((r) => r.id) : [],
     web_ref: Boolean($("#img-web-ref")?.checked),
     strength: Number($("#img-strength")?.value) || 0.65,
     client_job_id: genJobId(),

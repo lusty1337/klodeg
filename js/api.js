@@ -184,8 +184,78 @@ export async function api(path, { method = "GET", body, headers: extraHeaders, r
 export async function upload(file, path = "/api/upload") {
   const fd = new FormData();
   fd.append("file", file, file.name || "file");
-  const res = await fetchWithRetry(path, { method: "POST", headers: headers(), body: fd });
+  const res = await fetchWithRetry(path, { method: "POST", headers: headers(), body: fd }, { retryNetwork: true });
   return handle(res);
+}
+
+/** Загрузка файла с реальным прогрессом (0–100%), таймаутом и авто-повтором при обрыве туннеля. */
+export async function uploadWithProgress(file, onProgress, path = "/api/upload", { signal } = {}) {
+  const sendOnce = () =>
+    new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(new DOMException("Aborted", "AbortError"));
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", currentBase + path, true);
+      xhr.timeout = 60000;
+      const hdrs = headers();
+      for (const [k, v] of Object.entries(hdrs)) xhr.setRequestHeader(k, v);
+
+      const onAbort = () => {
+        try { xhr.abort(); } catch {}
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const cleanup = () => signal?.removeEventListener("abort", onAbort);
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress?.(Math.min(99, Math.round((ev.loaded * 100) / ev.total)));
+        }
+      };
+      xhr.onload = () => {
+        cleanup();
+        const ct = xhr.getResponseHeader("content-type") || "";
+        let data = null;
+        if (ct.includes("application/json")) {
+          try { data = JSON.parse(xhr.responseText || "null"); } catch {}
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress?.(100);
+          return resolve(data ?? xhr.responseText);
+        }
+        if (xhr.status === 401 && !path.startsWith("/api/auth/")) {
+          setToken("");
+          window.dispatchEvent(new CustomEvent("nh:logout"));
+        }
+        const raw = data?.detail;
+        const msg = typeof raw === "string"
+          ? raw
+          : (Array.isArray(raw) ? raw.map((x) => x.msg || "").filter(Boolean).join("; ") : `Ошибка ${xhr.status}`);
+        const err = new Error(msg || `Ошибка ${xhr.status}`);
+        err.status = xhr.status;
+        reject(err);
+      };
+      xhr.onerror = () => {
+        cleanup();
+        reject(new Error("Нет связи с сервером — попробуй ещё раз"));
+      };
+      xhr.ontimeout = () => {
+        cleanup();
+        reject(new Error("Загрузка фото заняла слишком много времени — попробуй ещё раз"));
+      };
+
+      const fd = new FormData();
+      fd.append("file", file, file.name || "photo.jpg");
+      xhr.send(fd);
+    });
+
+  try {
+    return await sendOnce();
+  } catch (err) {
+    if (err.name === "AbortError" || (err.status && err.status < 500 && err.status !== 404)) throw err;
+    await refreshTunnelBase().catch(() => {});
+    onProgress?.(0);
+    return await sendOnce();
+  }
 }
 
 const blobCache = new Map();

@@ -1612,13 +1612,28 @@ dialog.sheet.user-detail-sheet { width: min(620px, 94vw); }
 .img-ref-thumb {
   position: relative; width: 52px; height: 52px; flex-shrink: 0;
   border-radius: var(--r-s); overflow: hidden;
-  border: 1px solid var(--border); background: var(--surface);
+  border: 1px solid var(--border); background: var(--surface-3);
 }
 .img-ref-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: pointer; }
+.img-ref-thumb.is-loading {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: var(--surface-3); color: var(--text-2);
+}
+.img-ref-pct { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+.img-ref-prog {
+  position: absolute; left: 5px; right: 5px; bottom: 6px; height: 4px;
+  border-radius: var(--r-full); background: color-mix(in oklch, var(--text) 14%, transparent);
+  overflow: hidden;
+}
+.img-ref-prog > i {
+  display: block; height: 100%; width: 0%;
+  background: var(--accent); border-radius: inherit;
+  transition: width 120ms ease;
+}
 .img-ref-del {
   position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0;
   border-radius: var(--r-full); border: 0; background: rgba(0, 0, 0, .74); color: #fff;
-  display: inline-grid; place-items: center; cursor: pointer;
+  display: inline-grid; place-items: center; cursor: pointer; z-index: 2;
 }
 .img-composer-bar {
   display: flex; align-items: center; gap: 8px;
@@ -1634,7 +1649,6 @@ dialog.sheet.user-detail-sheet { width: min(620px, 94vw); }
 .img-plus-btn:hover { background: var(--surface-3); border-color: var(--text-2); }
 .img-plus-btn:active { transform: scale(0.95); }
 .img-plus-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.img-composer-tip { font-size: 12px; color: var(--muted); line-height: 1.3; flex: 1; min-width: 0; }
 .img-ref-counter {
   font-size: 11.5px; font-weight: 600; flex-shrink: 0;
   color: var(--accent); background: color-mix(in oklch, var(--accent) 13%, transparent);
