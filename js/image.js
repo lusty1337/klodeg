@@ -276,12 +276,12 @@ function extractClipboardImages(dt) {
   return out;
 }
 
-/** Сжимает тяжёлые фото с камеры телефона (>1600 px или >1.4 МБ) на клиенте, чтобы грузились за долю секунды. */
+/** Сжимает фото на клиенте до <=1024 px JPEG (~70–150 КБ), чтобы быстро и без обрывов грузилось через мобильный туннель. */
 async function prepareImageForUpload(file) {
   const nameBase = (file.name || `photo_${Date.now()}.jpg`).replace(/\.[^.]+$/, "");
   const ext = (file.type || "image/jpeg").split("/")[1]?.replace("jpeg", "jpg") || "jpg";
   const fallback = file.name ? file : new File([file], `${nameBase}.${ext}`, { type: file.type || "image/jpeg" });
-  const needConvert = fallback.size > 1_400_000 || !/^image\/(jpeg|png|webp)$/i.test(fallback.type || "");
+  const needConvert = fallback.size > 120_000 || !/^image\/(jpeg|png|webp)$/i.test(fallback.type || "");
   if (!needConvert) return fallback;
 
   return new Promise((resolve) => {
@@ -298,7 +298,7 @@ async function prepareImageForUpload(file) {
     img.onload = () => {
       clearTimeout(timer);
       try {
-        const maxSide = 1600;
+        const maxSide = 1024;
         let w = img.naturalWidth || img.width;
         let h = img.naturalHeight || img.height;
         if (!w || !h) return finish(fallback);
@@ -317,7 +317,7 @@ async function prepareImageForUpload(file) {
             finish(new File([blob], `${nameBase}.jpg`, { type: "image/jpeg" }));
           },
           "image/jpeg",
-          0.9
+          0.82
         );
       } catch {
         finish(fallback);

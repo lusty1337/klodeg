@@ -188,14 +188,101 @@ export async function upload(file, path = "/api/upload") {
   return handle(res);
 }
 
-/** Загрузка файла с реальным прогрессом (0–100%), таймаутом и авто-повтором при обрыве туннеля. */
+function isRemoteTunnel() {
+  if (!currentBase) return false;
+  return !/^https?:\/\/(127\.0\.0\.1|localhost|192\.168\.|10\.)/i.test(currentBase);
+}
+
+function bytesToBase64(bytes) {
+  let bin = "";
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(bin);
+}
+
+/** Почанковая загрузка (20 КБ): не залипает на 99% в SSH-туннелях (localhost.run) и даёт честный прогресс от сервера. */
+async function uploadChunked(file, onProgress, { signal } = {}) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const chunkSize = 20 * 1024;
+  const total = Math.max(1, Math.ceil(buf.length / chunkSize));
+  const uploadId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  const fname = file.name || "photo.jpg";
+  let lastRes = null;
+
+  for (let i = 0; i < total; i++) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const slice = buf.subarray(i * chunkSize, Math.min(buf.length, (i + 1) * chunkSize));
+    const payload = JSON.stringify({
+      upload_id: uploadId,
+      filename: fname,
+      index: i,
+      total,
+      data_b64: bytesToBase64(slice),
+    });
+
+    let ok = false;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      const onOuterAbort = () => ctrl.abort();
+      signal?.addEventListener("abort", onOuterAbort, { once: true });
+      try {
+        const res = await fetch(currentBase + "/api/upload/chunk", {
+          method: "POST",
+          headers: headers({ "Content-Type": "application/json" }),
+          body: payload,
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onOuterAbort);
+        if (res.status === 404 && (res.headers.get("content-type") || "").includes("application/json")) {
+          // старый бэкенд без /api/upload/chunk — откатываемся на обычную загрузку
+          const e = new Error("CHUNK_UNSUPPORTED");
+          e.chunkUnsupported = true;
+          throw e;
+        }
+        if (looksLikeStaleTunnel(res)) {
+          await refreshTunnelBase().catch(() => {});
+          throw new Error("Туннель временно недоступен");
+        }
+        lastRes = await handle(res);
+        ok = true;
+      } catch (err) {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onOuterAbort);
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        if (err.chunkUnsupported || (err instanceof ApiError && err.status < 500)) throw err;
+        lastErr = err.name === "AbortError" ? new Error("Таймаут загрузки части файла") : err;
+        if (attempt < 2) await sleep(400 * (attempt + 1), signal);
+      }
+    }
+    if (!ok) throw lastErr || new Error("Не удалось загрузить фото");
+    onProgress?.(Math.min(100, Math.round(((i + 1) * 100) / total)));
+  }
+  return lastRes;
+}
+
+/** Загрузка файла с честным прогрессом (0–100%), защитой от зависания на 99% и почанковой отправкой через туннель. */
 export async function uploadWithProgress(file, onProgress, path = "/api/upload", { signal } = {}) {
+  if (path === "/api/upload" && isRemoteTunnel() && file.size > 16 * 1024) {
+    try {
+      return await uploadChunked(file, onProgress, { signal });
+    } catch (err) {
+      if (!err.chunkUnsupported) throw err;
+      // сервер ещё не перезапущен с новым /api/upload/chunk — пробуем обычную отправку
+    }
+  }
+
   const sendOnce = () =>
     new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(new DOMException("Aborted", "AbortError"));
       const xhr = new XMLHttpRequest();
       xhr.open("POST", currentBase + path, true);
-      xhr.timeout = 60000;
+      xhr.timeout = 25000;
       const hdrs = headers();
       for (const [k, v] of Object.entries(hdrs)) xhr.setRequestHeader(k, v);
 
@@ -208,35 +295,44 @@ export async function uploadWithProgress(file, onProgress, path = "/api/upload",
 
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable && ev.total > 0) {
-          onProgress?.(Math.min(99, Math.round((ev.loaded * 100) / ev.total)));
+          // до ответа сервера держим шкалу до 85%, чтобы не вводить в заблуждение вечными «99%»
+          onProgress?.(Math.min(85, Math.round((ev.loaded * 85) / ev.total)));
         }
       };
       xhr.onload = () => {
         cleanup();
-        const ct = xhr.getResponseHeader("content-type") || "";
-        let data = null;
-        if (ct.includes("application/json")) {
-          try { data = JSON.parse(xhr.responseText || "null"); } catch {}
+        try {
+          const ct = xhr.getResponseHeader("content-type") || "";
+          let data = null;
+          if (ct.includes("application/json")) {
+            try { data = JSON.parse(xhr.responseText || "null"); } catch {}
+          }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            onProgress?.(100);
+            return resolve(data ?? xhr.responseText);
+          }
+          if (xhr.status === 401 && !path.startsWith("/api/auth/")) {
+            auth.token = "";
+            window.dispatchEvent(new CustomEvent("nh:unauthorized"));
+          }
+          const raw = data?.detail;
+          const msg = typeof raw === "string"
+            ? raw
+            : (Array.isArray(raw) ? raw.map((x) => x.msg || "").filter(Boolean).join("; ") : `Ошибка ${xhr.status}`);
+          const err = new Error(msg || `Ошибка ${xhr.status}`);
+          err.status = xhr.status;
+          reject(err);
+        } catch (e) {
+          reject(e);
         }
-        if (xhr.status >= 200 && xhr.status < 300) {
-          onProgress?.(100);
-          return resolve(data ?? xhr.responseText);
-        }
-        if (xhr.status === 401 && !path.startsWith("/api/auth/")) {
-          setToken("");
-          window.dispatchEvent(new CustomEvent("nh:logout"));
-        }
-        const raw = data?.detail;
-        const msg = typeof raw === "string"
-          ? raw
-          : (Array.isArray(raw) ? raw.map((x) => x.msg || "").filter(Boolean).join("; ") : `Ошибка ${xhr.status}`);
-        const err = new Error(msg || `Ошибка ${xhr.status}`);
-        err.status = xhr.status;
-        reject(err);
       };
       xhr.onerror = () => {
         cleanup();
         reject(new Error("Нет связи с сервером — попробуй ещё раз"));
+      };
+      xhr.onabort = () => {
+        cleanup();
+        reject(new DOMException("Aborted", "AbortError"));
       };
       xhr.ontimeout = () => {
         cleanup();
