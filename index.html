@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400..600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="styles.css?v=7b9317f58a">
+  <link rel="stylesheet" href="styles.css?v=dff1cead05">
   <script>
     // тема и бренд до первой отрисовки, чтобы интерфейс не мигал
     try {
@@ -30,7 +30,7 @@
       document.documentElement.dataset.brand = brand;
     } catch {}
   </script>
-  <script src="config.js?v=7b9317f58a"></script>
+  <script src="config.js?v=dff1cead05"></script>
   <script src="vendor/marked.min.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/katex/katex.min.js"></script>
@@ -225,6 +225,13 @@
           </div>
         </div>
 
+        <!-- Режим инкогнито над аккаунтом -->
+        <label class="incognito-side-row" id="incognito-side-row" title="Запросы и результаты не сохраняются на сервере и удаляются сразу после ответа">
+          <span class="incognito-side-ico" data-icon="incognito" data-size="16"></span>
+          <span class="incognito-side-label">Инкогнито</span>
+          <span class="switch mini"><input type="checkbox" id="incognito-toggle"><span></span></span>
+        </label>
+
         <!-- Всплывающее меню профиля в стиле claude.ai (для Claude) -->
         <div class="account-wrap">
           <div id="account-popover" class="popover-menu account-popover" role="menu" aria-hidden="true">
@@ -282,6 +289,12 @@
           <button class="icon-btn only-mobile" id="btn-new-chat-top" aria-label="Новый чат"><span data-icon="edit" data-size="19"></span></button>
         </div>
       </header>
+
+      <div class="incognito-banner hidden" id="incognito-banner" role="status">
+        <span class="incognito-banner-ico" data-icon="incognito" data-size="16"></span>
+        <span class="incognito-banner-text">Вы в режиме инкогнито. Ваши запросы не сохраняются и посмотреть их повторно нельзя.</span>
+        <button type="button" class="btn small ghost incognito-banner-exit" id="btn-exit-incognito">Выйти</button>
+      </div>
 
       <!-- ===== Чат ===== -->
       <section class="view view-chat is-empty" data-view="chat">
@@ -870,12 +883,20 @@
               <div class="card-title"><span class="card-ico" data-icon="shield"></span><div><h3>Фильтр запрещённого контента</h3><p class="hint" id="content-filter-hint">Проверяет запросы в чате и перед генерацией картинок, музыки и голоса. Можно переопределять индивидуально на каждом пользователе.</p></div></div>
               <label class="switch" aria-label="Глобальный фильтр контента"><input type="checkbox" id="content-filter-global"><span></span></label>
             </div>
+            <label class="filter-sub-row">
+              <span>
+                <strong>Применять фильтр в режиме инкогнито</strong>
+                <span class="hint">По умолчанию фильтры в инкогнито выключены</span>
+              </span>
+              <span class="switch mini"><input type="checkbox" id="content-filter-incognito"><span></span></span>
+            </label>
             <details class="more">
               <summary>Правила фильтра (что запрещено)</summary>
               <div class="more-body">
-                <label class="field">Список запрещённых тем для оценки запроcов
+                <label class="field">Список запрещённых тем для оценки запросов
                   <textarea id="content-filter-rules" rows="3" maxlength="2000"></textarea>
                 </label>
+                <p class="hint">Выделите любой фрагмент звёздочками (например, <code>*эротика*</code>), чтобы временно отключить его для всех, не удаляя из списка.</p>
                 <div class="btn-row">
                   <button class="btn small primary" type="button" id="btn-save-filter-rules"><span data-icon="check" data-size="14"></span>Сохранить правила</button>
                 </div>
@@ -1210,7 +1231,7 @@
   </dialog>
 
   <div id="toasts" class="toasts" popover="manual" role="status" aria-live="polite"></div>
-  <script type="importmap">{"imports": {"./js/admin.js": "./js/admin.js?v=7b9317f58a", "./js/agents.js": "./js/agents.js?v=7b9317f58a", "./js/api.js": "./js/api.js?v=7b9317f58a", "./js/chat.js": "./js/chat.js?v=7b9317f58a", "./js/image.js": "./js/image.js?v=7b9317f58a", "./js/main.js": "./js/main.js?v=7b9317f58a", "./js/music.js": "./js/music.js?v=7b9317f58a", "./js/stems.js": "./js/stems.js?v=7b9317f58a", "./js/ui.js": "./js/ui.js?v=7b9317f58a", "./js/voice.js": "./js/voice.js?v=7b9317f58a", "./js/voice_clone.js": "./js/voice_clone.js?v=7b9317f58a", "./js/yolo.js": "./js/yolo.js?v=7b9317f58a"}}</script>
-  <script type="module" src="js/main.js?v=7b9317f58a"></script>
+  <script type="importmap">{"imports": {"./js/admin.js": "./js/admin.js?v=dff1cead05", "./js/agents.js": "./js/agents.js?v=dff1cead05", "./js/api.js": "./js/api.js?v=dff1cead05", "./js/chat.js": "./js/chat.js?v=dff1cead05", "./js/image.js": "./js/image.js?v=dff1cead05", "./js/main.js": "./js/main.js?v=dff1cead05", "./js/music.js": "./js/music.js?v=dff1cead05", "./js/stems.js": "./js/stems.js?v=dff1cead05", "./js/ui.js": "./js/ui.js?v=dff1cead05", "./js/voice.js": "./js/voice.js?v=dff1cead05", "./js/voice_clone.js": "./js/voice_clone.js?v=dff1cead05", "./js/yolo.js": "./js/yolo.js?v=dff1cead05"}}</script>
+  <script type="module" src="js/main.js?v=dff1cead05"></script>
 </body>
 </html>

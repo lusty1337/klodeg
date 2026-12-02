@@ -1,5 +1,5 @@
 // Режим «Звонок»: без рук, детектор речи (VAD), перебивание на полуслове, озвучка по предложениям.
-import { api, stream, upload } from "./api.js";
+import { api, stream, upload, isIncognito } from "./api.js";
 import { $, el, setIcon, toast } from "./ui.js";
 
 const V = {
@@ -205,7 +205,7 @@ async function handleSpeech(file) {
   try {
     await stream(
       "/api/voice/chat",
-      { text, history: V.history, voice: $("#voice-select").value },
+      { text, history: V.history, voice: $("#voice-select").value, incognito: isIncognito() },
       (ev) => {
         if (ev.type === "content") {
           reply += ev.text;
@@ -254,3 +254,8 @@ function playNext() {
     playNext();
   });
 }
+
+window.addEventListener("nh:incognito", () => {
+  V.history = [];
+  $("#voice-log")?.replaceChildren();
+});

@@ -1,5 +1,5 @@
 // точка входа: бренд (NeuroHub / Claude), сворачиваемый сайдбар, меню профиля, вкладки настроек, бан и квоты
-import { api, auth, resolveApiBase } from "./api.js";
+import { api, auth, resolveApiBase, isIncognito, setIncognito } from "./api.js";
 import {
   $, $$, el, toast, fmtReset, fmtDateTime, hydrateIcons, setIcon, isMobile, copyText, ask,
   CLAUDE_STARBURST_SVG, NEUROHUB_LOGO_SVG,
@@ -331,10 +331,23 @@ $("#btn-ban-refresh").addEventListener("click", async () => {
 });
 
 function logout() {
+  setIncognito(false);
   auth.token = null;
   try { localStorage.removeItem("nh_brand"); } catch {}
   location.reload();
 }
+
+$("#incognito-toggle")?.addEventListener("change", (e) => {
+  setIncognito(Boolean(e.target.checked));
+});
+$("#btn-exit-incognito")?.addEventListener("click", () => setIncognito(false));
+window.addEventListener("nh:incognito", ({ detail }) => {
+  const on = Boolean(detail?.enabled);
+  const cb = $("#incognito-toggle");
+  if (cb) cb.checked = on;
+  $("#incognito-banner")?.classList.toggle("hidden", !on);
+  toast(on ? "Режим инкогнито включён" : "Режим инкогнито выключен — временные данные очищены");
+});
 
 $("#btn-logout").addEventListener("click", logout);
 $("#pop-logout")?.addEventListener("click", logout);

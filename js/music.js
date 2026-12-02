@@ -1,5 +1,5 @@
 // Режим «Музыка»: локальная генерация треков на ACE-Step 1.5 Turbo (вокал/инструментал, история, аудиоплеер).
-import { api, stream, authedUrl } from "./api.js";
+import { api, stream, authedUrl, isIncognito, fetchIncognitoBlobUrl } from "./api.js";
 import { $, el, icon, toast, fmtDateTime, ask } from "./ui.js";
 
 const ST = {
@@ -130,6 +130,7 @@ async function startGenerate() {
   if (pTxt) pTxt.textContent = "Запускаю ACE-Step 1.5…";
 
   try {
+    let incogRec = null;
     await stream(
       "/api/music/generate",
       {
@@ -141,6 +142,7 @@ async function startGenerate() {
         keyscale,
         language,
         seed: -1,
+        incognito: isIncognito(),
       },
       (ev) => {
         if (ev.type === "progress") {
@@ -150,15 +152,29 @@ async function startGenerate() {
           if (pBar) pBar.style.width = "100%";
           if (pTxt) pTxt.textContent = "Трек готов!";
           if (ev.engine) ST.engine = ev.engine;
-          ST.history = [ev.record, ...ST.history.filter((x) => x.id !== ev.record.id)];
-          renderHistory();
-          toast("Трек сгенерирован");
+          if (ev.record.incognito && ev.record.asset_url) {
+            incogRec = ev.record;
+          } else {
+            ST.history = [ev.record, ...ST.history.filter((x) => x.id !== ev.record.id)];
+            renderHistory();
+            toast("Трек сгенерирован");
+          }
         } else if (ev.type === "error") {
           toast(ev.message || "Ошибка генерации музыки", true);
         }
       },
       ST.controller.signal
     );
+    if (incogRec) {
+      try {
+        incogRec._blobUrl = await fetchIncognitoBlobUrl(incogRec.asset_url);
+        ST.history = [incogRec, ...ST.history.filter((x) => x.id !== incogRec.id)];
+        renderHistory();
+        toast("Трек готов (инкогнито — на сервере уже удалён)");
+      } catch (err) {
+        toast(err.message || "Не удалось получить аудио", true);
+      }
+    }
   } catch (e) {
     if (e.name !== "AbortError") toast(e.message || "Ошибка генерации музыки", true);
   } finally {
@@ -181,8 +197,9 @@ function renderHistory() {
   }
   list.replaceChildren(
     ...ST.history.map((rec) => {
-      const url = authedUrl(`/api/music/file/${encodeURIComponent(rec.id)}`);
+      const url = rec.incognito ? (rec._blobUrl || "") : authedUrl(`/api/music/file/${encodeURIComponent(rec.id)}`);
       const meta = [
+        rec.incognito ? "Инкогнито (не сохранён)" : "",
         `${rec.duration} с`,
         rec.instrumental ? "Инструментал" : `Вокал (${rec.language || "ru"})`,
         rec.bpm ? `${rec.bpm} BPM` : "",
@@ -205,11 +222,16 @@ function renderHistory() {
           el(
             "div",
             { class: "row" },
-            el("a", { class: "btn small", href: url, download: rec.file || `music_${rec.id}.mp3` }, icon("download", 14), "Скачать"),
+            url ? el("a", { class: "btn small", href: url, download: rec.file || `music_${rec.id}.mp3` }, icon("download", 14), "Скачать") : null,
             el("button", {
               class: "btn small ghost danger-text",
               type: "button",
               onclick: async () => {
+                if (rec.incognito) {
+                  ST.history = ST.history.filter((x) => x.id !== rec.id);
+                  renderHistory();
+                  return;
+                }
                 if (!(await ask({ title: "Удалить трек?", ok: "Удалить", danger: true }))) return;
                 try {
                   await api(`/api/music/${encodeURIComponent(rec.id)}`, { method: "DELETE" });
@@ -227,3 +249,10 @@ function renderHistory() {
     })
   );
 }
+
+window.addEventListener("nh:incognito", ({ detail }) => {
+  if (!detail?.enabled && ST.history.some((x) => x.incognito)) {
+    ST.history = ST.history.filter((x) => !x.incognito);
+    renderHistory();
+  }
+});

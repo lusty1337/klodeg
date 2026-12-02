@@ -1,5 +1,5 @@
 // Режим «Стемы»: резидентный HTDemucs-ft в VRAM + разбор треков на дорожки, ZIP для FL Studio, BPM и тональность.
-import { api, streamForm, authedUrl } from "./api.js";
+import { api, streamForm, authedUrl, isIncognito, fetchIncognitoBlobUrl } from "./api.js";
 import { $, $$, el, icon, toast, copyText, fmtDateTime, ask } from "./ui.js";
 
 const ST = {
@@ -208,8 +208,10 @@ async function startSeparate(file) {
   fd.append("mode", ST.mode);
   fd.append("fmt", ST.fmt);
   fd.append("engine", ST.sepEngine);
+  fd.append("incognito", isIncognito() ? "1" : "0");
 
   let ok = false;
+  let incogRec = null;
   try {
     await streamForm("/api/stems/separate", fd, (ev) => {
       if (ev.type === "progress") {
@@ -217,16 +219,37 @@ async function startSeparate(file) {
       } else if (ev.type === "done" && ev.record) {
         ok = true;
         if (ev.engine) ST.engine = ev.engine;
-        ST.history = [ev.record, ...ST.history.filter((x) => x.id !== ev.record.id)];
-        setProgress(true, 100, "Готово! Архив собран.");
-        renderResult(ev.record);
-        renderHistory();
-        toast(`Готово: ${ev.record.bpm} BPM · ${ev.record.key_short}`);
-        window.dispatchEvent(new CustomEvent("nh:refresh-status"));
+        if (ev.record.incognito) {
+          incogRec = ev.record;
+        } else {
+          ST.history = [ev.record, ...ST.history.filter((x) => x.id !== ev.record.id)];
+          setProgress(true, 100, "Готово! Архив собран.");
+          renderResult(ev.record);
+          renderHistory();
+          toast(`Готово: ${ev.record.bpm} BPM · ${ev.record.key_short}`);
+          window.dispatchEvent(new CustomEvent("nh:refresh-status"));
+        }
       } else if (ev.type === "error") {
         toast(ev.message || "Ошибка разделения", true);
       }
     }, ST.controller.signal);
+    if (incogRec) {
+      setProgress(true, 96, "Забираю временные дорожки…");
+      if (incogRec.zip_url) {
+        incogRec._zipBlobUrl = await fetchIncognitoBlobUrl(incogRec.zip_url).catch(() => "");
+      }
+      for (const st of incogRec.stems || []) {
+        if (st.asset_url) {
+          st._blobUrl = await fetchIncognitoBlobUrl(st.asset_url).catch(() => "");
+        }
+      }
+      ST.history = [incogRec, ...ST.history.filter((x) => x.id !== incogRec.id)];
+      setProgress(true, 100, "Готово (инкогнито — на сервере уже удалено)");
+      renderResult(incogRec);
+      renderHistory();
+      toast(`Готово (инкогнито): ${incogRec.bpm} BPM · ${incogRec.key_short}`);
+      window.dispatchEvent(new CustomEvent("nh:refresh-status"));
+    }
   } catch (e) {
     if (e.name !== "AbortError") toast(e.message, true);
   } finally {
@@ -260,7 +283,7 @@ function renderResult(rec) {
   const box = $("#stems-result");
   box.classList.remove("hidden");
 
-  const zipHref = authedUrl(`/api/stems/jobs/${rec.id}/zip`);
+  const zipHref = rec.incognito ? (rec._zipBlobUrl || "") : authedUrl(`/api/stems/jobs/${rec.id}/zip`);
   const bpmSub = rec.bpm_alt
     ? (rec.bpm_alt < rec.bpm ? `½ ${rec.bpm_alt} BPM` : `×2 ${rec.bpm_alt} BPM`)
     : "темп по ударным";
@@ -278,7 +301,7 @@ function renderResult(rec) {
   );
 
   const trackRows = (rec.stems || []).map((st) => {
-    const url = authedUrl(`/api/stems/jobs/${rec.id}/stem/${st.name}`);
+    const url = rec.incognito ? (st._blobUrl || "") : authedUrl(`/api/stems/jobs/${rec.id}/stem/${st.name}`);
     const audio = el("audio", { controls: true, preload: "none", src: url });
     return el(
       "div",
@@ -288,12 +311,12 @@ function renderResult(rec) {
         { class: "stem-row-head" },
         el("strong", { text: st.label || st.name }),
         el("span", { class: "hint mono", text: fmtBytes(st.size) }),
-        el(
+        url ? el(
           "a",
           { class: "btn small", href: url, download: st.arc_name || st.file },
           icon("download", 14),
           "Скачать"
-        )
+        ) : null
       ),
       audio
     );
@@ -352,6 +375,16 @@ function renderHistory() {
 }
 
 async function removeJob(rec) {
+  if (rec.incognito) {
+    ST.history = ST.history.filter((x) => x.id !== rec.id);
+    if (ST.history.length) renderResult(ST.history[0]);
+    else {
+      ST.activeId = null;
+      $("#stems-result").classList.add("hidden");
+    }
+    renderHistory();
+    return;
+  }
   if (!(await ask({ title: `Удалить «${rec.title}»?`, text: "ZIP и дорожки удалятся с диска.", ok: "Удалить", danger: true }))) return;
   try {
     await api(`/api/stems/jobs/${rec.id}`, { method: "DELETE" });
@@ -367,3 +400,18 @@ async function removeJob(rec) {
     toast(e.message, true);
   }
 }
+
+window.addEventListener("nh:incognito", ({ detail }) => {
+  if (!detail?.enabled && ST.history.some((x) => x.incognito)) {
+    const wasIncog = ST.history.find((x) => x.id === ST.activeId)?.incognito;
+    ST.history = ST.history.filter((x) => !x.incognito);
+    if (wasIncog) {
+      if (ST.history.length) renderResult(ST.history[0]);
+      else {
+        ST.activeId = null;
+        $("#stems-result")?.classList.add("hidden");
+      }
+    }
+    renderHistory();
+  }
+});

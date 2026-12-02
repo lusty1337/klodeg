@@ -1,5 +1,5 @@
 // режим "Чат": 5 моделей Claude, уровень Effort, фоновая генерация, живая квота и плавный стрим
-import { api, stream, streamGet, upload, fileUrl, resolveApiBase } from "./api.js";
+import { api, stream, streamGet, upload, fileUrl, resolveApiBase, isIncognito, setIncognito } from "./api.js";
 import {
   $, $$, el, icon, setIcon, setChildren, toast, renderMarkdown, lightbox, copyText, ask, isMobile,
   CLAUDE_STARBURST_SVG,
@@ -391,6 +391,11 @@ function autosize() {
 function syncTitle() {
   if (!E.view || E.view.classList.contains("hidden")) return;
   const titleEl = $("#topbar-title");
+  if (isIncognito()) {
+    titleEl.textContent = "Инкогнито";
+    titleEl.classList.remove("is-brand-wordmark");
+    return;
+  }
   const c = S.chats.find((x) => x.id === S.chatId);
   const empty = !S.messages.length && !isCurrentGenerating();
   if (isClaudeBrand() && empty) {
@@ -566,6 +571,7 @@ export function newChat(focus = true) {
 }
 
 async function openChat(id, showChatMode = true) {
+  if (isIncognito()) setIncognito(false);
   if (showChatMode) window.dispatchEvent(new CustomEvent("nh:open-chat-mode"));
   if (S.chatId === id && S.streamingChatId === id) return;
   // отключаемся только от просмотра старого стрима, но не останавливаем модель
@@ -856,12 +862,14 @@ function scrollDown(force = false, smooth = false) {
 
 // ---------------- откат, правка, перегенерация ----------------
 async function rewindTo(m, idx) {
-  if (isCurrentGenerating() || !m.id) return;
+  if (isCurrentGenerating()) return;
+  const isIncog = S.chatId === "__incognito__" || isIncognito();
+  if (!isIncog && !m.id) return;
   const removed = S.messages.length - 1 - idx;
   if (removed <= 0) return;
   if (!(await ask({ title: "Откатить диалог?", text: `Сообщения ниже этого (${removed}) будут удалены.`, ok: "Откатить", danger: true }))) return;
   try {
-    await api(`/api/chats/${S.chatId}/messages/${m.id}/rewind`, { method: "DELETE" });
+    if (!isIncog) await api(`/api/chats/${S.chatId}/messages/${m.id}/rewind`, { method: "DELETE" });
     S.messages = S.messages.slice(0, idx + 1);
     renderMessages(false);
   } catch (e) {
@@ -871,10 +879,11 @@ async function rewindTo(m, idx) {
 
 async function editAndRegenerate(m, idx, text) {
   if (S.sending || isCurrentGenerating()) return;
+  const isIncog = S.chatId === "__incognito__" || isIncognito();
   S.sending = true;
   syncSend();
   try {
-    if (m.id) {
+    if (!isIncog && m.id) {
       await api(`/api/chats/${S.chatId}/messages/${m.id}/after`, { method: "DELETE" });
     }
     S.messages = S.messages.slice(0, idx);
@@ -885,20 +894,21 @@ async function editAndRegenerate(m, idx, text) {
     return toast(e.message, true);
   }
   S.sending = false;
-  await send({ content: text, attachments: m.attachments || [] });
+  await send({ content: text, attachments: isIncog ? [] : (m.attachments || []) });
 }
 
 async function regenerate(asstIdx, mode) {
   if (S.sending || isCurrentGenerating()) return;
+  const isIncog = S.chatId === "__incognito__" || isIncognito();
   let u = asstIdx - 1;
   while (u >= 0 && S.messages[u].role !== "user") u--;
   if (u < 0) return;
   const userMsg = S.messages[u];
-  if (!userMsg.id) return toast("Обнови чат и попробуй снова");
+  if (!isIncog && !userMsg.id) return toast("Обнови чат и попробуй снова");
   S.sending = true;
   syncSend();
   try {
-    await api(`/api/chats/${S.chatId}/messages/${userMsg.id}/rewind`, { method: "DELETE" });
+    if (!isIncog) await api(`/api/chats/${S.chatId}/messages/${userMsg.id}/rewind`, { method: "DELETE" });
     S.messages = S.messages.slice(0, u + 1);
     renderMessages(false);
   } catch (e) {
@@ -907,7 +917,7 @@ async function regenerate(asstIdx, mode) {
     return toast(e.message, true);
   }
   S.sending = false;
-  await send({ content: userMsg.content, attachments: userMsg.attachments || [], reuse: true, mode });
+  await send({ content: userMsg.content, attachments: isIncog ? [] : (userMsg.attachments || []), reuse: true, mode });
 }
 
 // ---------------- вложения ----------------
@@ -965,7 +975,10 @@ async function send(resend) {
   let handedOff = false;
 
   try {
-    if (!S.chatId) {
+    const incog = isIncognito();
+    if (incog) {
+      S.chatId = "__incognito__";
+    } else if (!S.chatId) {
       const chat = await api("/api/chats", {
         method: "POST",
         headers: { "X-Idempotency-Key": genClientId() },
@@ -987,10 +1000,17 @@ async function send(resend) {
     E.empty.classList.add("hidden");
     E.thread.classList.remove("hidden");
 
+    const priorHistory = incog
+      ? S.messages
+          .filter((m) => (m.role === "user" || m.role === "assistant") && (m.content || "").trim())
+          .map((m) => ({ role: m.role, content: m.content }))
+      : null;
+
     let userMsg;
     let userNode = null;
     if (resend?.reuse) {
       userMsg = S.messages[S.messages.length - 1];
+      if (incog && priorHistory && priorHistory.length) priorHistory.pop();
     } else {
       userMsg = { id: null, role: "user", content, attachments: atts };
       S.messages.push(userMsg);
@@ -1000,17 +1020,28 @@ async function send(resend) {
     syncTitle();
 
     const chatId = S.chatId;
-    const payload = {
-      content,
-      attachments: atts.map((a) => a.id),
-      web_search: S.web,
-      think: S.canThink && S.think,
-      model: S.model,
-      effort: S.effort,
-      reuse_last_user: Boolean(resend?.reuse),
-      regen_mode: resend?.mode && resend.mode !== "retry" ? resend.mode : null,
-      client_msg_id: genClientId(),
-    };
+    const payload = incog
+      ? {
+          content,
+          history: priorHistory || [],
+          attachments: atts.map((a) => a.id),
+          web_search: S.web,
+          think: S.canThink && S.think,
+          model: S.model,
+          effort: S.effort,
+          regen_mode: resend?.mode && resend.mode !== "retry" ? resend.mode : null,
+        }
+      : {
+          content,
+          attachments: atts.map((a) => a.id),
+          web_search: S.web,
+          think: S.canThink && S.think,
+          model: S.model,
+          effort: S.effort,
+          reuse_last_user: Boolean(resend?.reuse),
+          regen_mode: resend?.mode && resend.mode !== "retry" ? resend.mode : null,
+          client_msg_id: genClientId(),
+        };
 
     handedOff = true;
     await runStreamView({ chatId, userMsg, userNode, startPayload: payload, contentBackup: resend ? null : content });
@@ -1294,8 +1325,11 @@ async function runStreamView({ chatId, userMsg, userNode = null, startPayload, c
     }
   };
 
+  const isIncogStream = chatId === "__incognito__";
   try {
-    if (startPayload) {
+    if (isIncogStream) {
+      await stream("/api/incognito/message", startPayload, onEvent, abort.signal, { retryNetwork: false });
+    } else if (startPayload) {
       try {
         await stream(`/api/chats/${chatId}/messages`, startPayload, onEvent, abort.signal, { retryNetwork: true });
       } catch (err) {
@@ -1320,7 +1354,7 @@ async function runStreamView({ chatId, userMsg, userNode = null, startPayload, c
       });
     }
 
-    if (!finishedOnServer && !abort.signal.aborted) {
+    if (!isIncogStream && !finishedOnServer && !abort.signal.aborted) {
       await reconnectLoop({
         chatId,
         onEvent,
@@ -1378,7 +1412,7 @@ async function runStreamView({ chatId, userMsg, userNode = null, startPayload, c
 
     if (S.chatId !== chatId || rolledBack) return;
 
-    if (syncNeeded) {
+    if (syncNeeded && !isIncogStream) {
       await reloadQuiet(chatId);
     } else if (serverBusy) {
       markLast();
@@ -1395,7 +1429,7 @@ async function runStreamView({ chatId, userMsg, userNode = null, startPayload, c
       } else {
         view.setContent("");
       }
-      refreshTitle(chatId);
+      if (!isIncogStream) refreshTitle(chatId);
     }
   }
 }
@@ -1464,10 +1498,43 @@ async function stopCurrent() {
   const cid = S.chatId;
   if (!cid) return;
   try {
-    await api(`/api/chats/${cid}/stop`, { method: "POST" });
+    if (cid === "__incognito__") {
+      await api("/api/incognito/stop", { method: "POST" });
+      S.viewAbort?.abort();
+    } else {
+      await api(`/api/chats/${cid}/stop`, { method: "POST" });
+    }
   } catch {}
   S.generatingChats.delete(cid);
   S.onDraining(false);
   renderList();
   syncSend();
 }
+
+window.addEventListener("nh:incognito", ({ detail }) => {
+  const on = Boolean(detail?.enabled);
+  if (!on && S.chatId === "__incognito__") {
+    api("/api/incognito/stop", { method: "POST" }).catch(() => {});
+  }
+  // удаляем неиспользованные временные вложения, загруженные в инкогнито
+  if (!on && S.pending.length) {
+    for (const p of S.pending) {
+      if (p.meta?.id) api(`/api/files/${encodeURIComponent(p.meta.id)}`, { method: "DELETE" }).catch(() => {});
+      if (p.preview) try { URL.revokeObjectURL(p.preview); } catch {}
+    }
+    S.pending = [];
+    renderPending();
+  }
+  // переключаем чат на чистый лист (при входе в инкогнито — чистая эфемерная сессия; при выходе — стираем её)
+  if (on || S.chatId === "__incognito__") {
+    S.navSeq++;
+    clearTransientBusy();
+    detachViewStream();
+    S.chatId = null;
+    S.messages = [];
+    renderMessages(false);
+    renderList();
+    syncTitle();
+    syncSend();
+  }
+});

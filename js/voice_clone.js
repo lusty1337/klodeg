@@ -1,5 +1,5 @@
 // Режим «Клон голоса»: Qwen3-TTS 1.7B Base — загрузка образцов 3–20 с + озвучка текста на русском и английском.
-import { api, stream, authedUrl } from "./api.js";
+import { api, stream, authedUrl, isIncognito, fetchIncognitoBlobUrl } from "./api.js";
 import { $, el, icon, toast, fmtDateTime, ask } from "./ui.js";
 
 const ST = {
@@ -198,9 +198,10 @@ async function startSynth() {
   if (pTxt) pTxt.textContent = "Готовлю Qwen3-TTS…";
 
   try {
+    let incogRec = null;
     await stream(
       "/api/tts/generate",
-      { voice_id: voiceId, text, language },
+      { voice_id: voiceId, text, language, incognito: isIncognito() },
       (ev) => {
         if (ev.type === "progress") {
           if (pBar && typeof ev.pct === "number") pBar.style.width = `${ev.pct}%`;
@@ -209,15 +210,29 @@ async function startSynth() {
           if (pBar) pBar.style.width = "100%";
           if (pTxt) pTxt.textContent = "Готово!";
           if (ev.engine) ST.engine = ev.engine;
-          ST.history = [ev.record, ...ST.history.filter((x) => x.id !== ev.record.id)];
-          renderHistory();
-          toast("Озвучка готова");
+          if (ev.record.incognito && ev.record.asset_url) {
+            incogRec = ev.record;
+          } else {
+            ST.history = [ev.record, ...ST.history.filter((x) => x.id !== ev.record.id)];
+            renderHistory();
+            toast("Озвучка готова");
+          }
         } else if (ev.type === "error") {
           toast(ev.message || "Ошибка клонирования голоса", true);
         }
       },
       ST.controller.signal
     );
+    if (incogRec) {
+      try {
+        incogRec._blobUrl = await fetchIncognitoBlobUrl(incogRec.asset_url);
+        ST.history = [incogRec, ...ST.history.filter((x) => x.id !== incogRec.id)];
+        renderHistory();
+        toast("Озвучка готова (инкогнито — на сервере уже удалена)");
+      } catch (err) {
+        toast(err.message || "Не удалось получить аудио", true);
+      }
+    }
   } catch (e) {
     if (e.name !== "AbortError") toast(e.message || "Ошибка синтеза", true);
   } finally {
@@ -240,8 +255,8 @@ function renderHistory() {
   }
   list.replaceChildren(
     ...ST.history.map((rec) => {
-      const url = authedUrl(`/api/tts/file/${encodeURIComponent(rec.id)}`);
-      const meta = `${rec.voice_name} · ${rec.duration} с · ${rec.created_at ? fmtDateTime(rec.created_at) : ""}`;
+      const url = rec.incognito ? (rec._blobUrl || "") : authedUrl(`/api/tts/file/${encodeURIComponent(rec.id)}`);
+      const meta = `${rec.incognito ? "Инкогнито (не сохранено) · " : ""}${rec.voice_name} · ${rec.duration} с · ${rec.created_at ? fmtDateTime(rec.created_at) : ""}`;
       return el(
         "div",
         { class: "audio-hist-item" },
@@ -257,11 +272,16 @@ function renderHistory() {
           el(
             "div",
             { class: "row" },
-            el("a", { class: "btn small", href: url, download: rec.file || `voice_${rec.id}.wav` }, icon("download", 14), "Скачать"),
+            url ? el("a", { class: "btn small", href: url, download: rec.file || `voice_${rec.id}.wav` }, icon("download", 14), "Скачать") : null,
             el("button", {
               class: "btn small ghost danger-text",
               type: "button",
               onclick: async () => {
+                if (rec.incognito) {
+                  ST.history = ST.history.filter((x) => x.id !== rec.id);
+                  renderHistory();
+                  return;
+                }
                 if (!(await ask({ title: "Удалить озвучку?", ok: "Удалить", danger: true }))) return;
                 try {
                   await api(`/api/tts/history/${encodeURIComponent(rec.id)}`, { method: "DELETE" });
@@ -279,3 +299,10 @@ function renderHistory() {
     })
   );
 }
+
+window.addEventListener("nh:incognito", ({ detail }) => {
+  if (!detail?.enabled && ST.history.some((x) => x.incognito)) {
+    ST.history = ST.history.filter((x) => !x.incognito);
+    renderHistory();
+  }
+});

@@ -1,5 +1,5 @@
 // Режим «Картинки»: прогрев Forge (админ), Qwen + локальные .md гайды -> фоновая генерация Forge с автопереподключением и ретраем.
-import { api, uploadWithProgress, stream, streamGet, fileUrl, resolveApiBase } from "./api.js";
+import { api, uploadWithProgress, stream, streamGet, fileUrl, resolveApiBase, isIncognito, fetchIncognitoBlobUrl } from "./api.js";
 import { $, $$, el, icon, setIcon, toast, lightbox, copyText, copyImage, openImageEditor, fmtReset, ask } from "./ui.js";
 
 let checkpoints = [];
@@ -837,9 +837,19 @@ async function runImageFlow({ kind, startRequest }) {
         }
         // строгая проверка владельца: если админ просто наблюдал за чужой генерацией, не добавляем её в «Мои картинки»
         if (ev.record && (!myUserId || !ev.record.user_id || ev.record.user_id === myUserId)) {
-          gallery = [ev.record, ...gallery.filter((x) => x.id !== ev.record.id)];
-          showHero(ev.record);
-          renderGallery();
+          if (ev.record.incognito) {
+            if (refPhotos.length) {
+              for (const r of refPhotos) { if (r.url) try { URL.revokeObjectURL(r.url); } catch {} }
+              refPhotos = [];
+              renderRefPhotos();
+            }
+            showHero(ev.record);
+            toast("Картинка готова (инкогнито — на сервере уже удалена)");
+          } else {
+            gallery = [ev.record, ...gallery.filter((x) => x.id !== ev.record.id)];
+            showHero(ev.record);
+            renderGallery();
+          }
         } else if (ev.kind === "generate" && isAdmin) {
           toast("Генерация пользователя завершена");
         }
@@ -993,6 +1003,7 @@ async function start() {
     web_ref: Boolean($("#img-web-ref")?.checked),
     strength: Number($("#img-strength")?.value) || 0.65,
     client_job_id: genJobId(),
+    incognito: isIncognito(),
   };
 
   await runImageFlow({
@@ -1043,7 +1054,10 @@ async function deleteGalleryImage(rec) {
   }
 }
 
+let currentHeroRec = null;
+
 async function showHero(rec) {
+  currentHeroRec = rec;
   const box = $("#img-hero");
   const seq = ++heroSeq;
   box.replaceChildren(
@@ -1051,8 +1065,16 @@ async function showHero(rec) {
   );
   let u;
   try {
-    // лёгкий preview (~140 КБ JPEG) мгновенно грузится даже через мобильный туннель
-    u = await fileUrl(rec.id, "?preview=1");
+    if (rec.incognito) {
+      if (!rec._blobUrl && rec.asset_url) {
+        rec._blobUrl = await fetchIncognitoBlobUrl(rec.asset_url);
+      }
+      u = rec._blobUrl;
+      if (!u) throw new Error("Изображение инкогнито уже удалено");
+    } else {
+      // лёгкий preview (~140 КБ JPEG) мгновенно грузится даже через мобильный туннель
+      u = await fileUrl(rec.id, "?preview=1");
+    }
   } catch (e) {
     if (seq !== heroSeq) return;
     box.replaceChildren(
@@ -1060,8 +1082,8 @@ async function showHero(rec) {
         "div",
         { class: "placeholder" },
         icon("image", 30),
-        el("p", { text: "Не удалось загрузить картинку" }),
-        el("button", { class: "btn small primary", type: "button", onclick: () => showHero(rec) }, icon("refresh", 14), "Повторить")
+        el("p", { text: rec.incognito ? "Изображение инкогнито уже удалено" : "Не удалось загрузить картинку" }),
+        rec.incognito ? null : el("button", { class: "btn small primary", type: "button", onclick: () => showHero(rec) }, icon("refresh", 14), "Повторить")
       )
     );
     return;
@@ -1069,9 +1091,10 @@ async function showHero(rec) {
   if (seq !== heroSeq) return;
   const dlName = `image_${rec.seed || rec.id}.jpg`;
   const modelName = rec.model_label || (rec.model || "").replace(/\.safetensors$/, "");
-  const metaText = isAdmin
+  const metaBase = isAdmin
     ? `${modelName} · ${rec.width}×${rec.height} · ${rec.steps} шагов · CFG ${rec.cfg_scale} · seed ${rec.seed}`
     : `${modelName} · ${rec.width}×${rec.height}`;
+  const metaText = rec.incognito ? `Инкогнито (не сохранено) · ${metaBase}` : metaBase;
   const img = el("img", {
     alt: rec.prompt || "",
     src: u,
@@ -1090,11 +1113,41 @@ async function showHero(rec) {
       el("a", { class: "btn", href: u, download: dlName }, icon("download", 15), "Скачать"),
       isAdmin ? el("button", { class: "btn", type: "button", onclick: () => { $("#img-seed").value = rec.seed; toast(`Seed ${rec.seed} подставлен`); } }, icon("lock", 15), "Этот seed") : null,
       isAdmin && rec.prompt ? el("button", { class: "btn", type: "button", onclick: () => copyText(rec.prompt, "Промпт скопирован") }, icon("copy", 15), "Промпт") : null,
-      el("button", { class: "btn ghost danger-text", type: "button", id: "btn-img-delete", onclick: () => deleteGalleryImage(rec) }, icon("trash", 15), "Удалить")
+      rec.incognito
+        ? el("button", { class: "btn ghost", type: "button", onclick: () => clearHeroIncognito() }, icon("close", 15), "Скрыть")
+        : el("button", { class: "btn ghost danger-text", type: "button", id: "btn-img-delete", onclick: () => deleteGalleryImage(rec) }, icon("trash", 15), "Удалить")
     )
   );
   box.replaceChildren(img, meta);
 }
+
+function clearHeroIncognito() {
+  if (!currentHeroRec?.incognito) return;
+  currentHeroRec = null;
+  if (gallery.length) {
+    showHero(gallery[0]);
+  } else {
+    $("#img-hero")?.replaceChildren(
+      el("div", { class: "placeholder" }, icon("image", 30), el("p", { text: "Здесь появится картинка" }))
+    );
+  }
+}
+
+window.addEventListener("nh:incognito", ({ detail }) => {
+  if (!detail?.enabled) {
+    clearHeroIncognito();
+    // удаляем загруженные в инкогнито, но ещё не отправленные фото-референсы
+    const stale = refPhotos.filter((r) => r.id && !r.loading);
+    if (stale.length) {
+      for (const r of stale) {
+        api(`/api/files/${encodeURIComponent(r.id)}`, { method: "DELETE" }).catch(() => {});
+        if (r.url) try { URL.revokeObjectURL(r.url); } catch {}
+      }
+      refPhotos = [];
+      renderRefPhotos();
+    }
+  }
+});
 
 function renderGallery() {
   const grid = $("#img-gallery");

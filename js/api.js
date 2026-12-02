@@ -62,6 +62,44 @@ export const auth = {
   set token(v) { v ? localStorage.setItem("nh_token", v) : localStorage.removeItem("nh_token"); },
 };
 
+// Режим инкогнито: живёт только в ОЗУ вкладки и никогда не сохраняется в localStorage
+let _incognito = false;
+const _incognitoBlobs = new Set();
+
+export function isIncognito() {
+  return _incognito;
+}
+
+export function setIncognito(on) {
+  const next = Boolean(on);
+  if (_incognito === next) return next;
+  _incognito = next;
+  if (!next) revokeIncognitoBlobs();
+  if (next) document.documentElement.dataset.incognito = "1";
+  else delete document.documentElement.dataset.incognito;
+  window.dispatchEvent(new CustomEvent("nh:incognito", { detail: { enabled: next } }));
+  return next;
+}
+
+export function trackIncognitoBlob(url) {
+  if (url) _incognitoBlobs.add(url);
+  return url;
+}
+
+export function revokeIncognitoBlobs() {
+  for (const url of _incognitoBlobs) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  _incognitoBlobs.clear();
+}
+
+export async function fetchIncognitoBlobUrl(assetPath) {
+  const res = await fetchWithRetry(assetPath, { headers: headers(), cache: "no-store" }, { retryNetwork: false });
+  if (!res.ok) throw new ApiError(res.status, "Файл инкогнито уже удалён");
+  const blob = await res.blob();
+  return trackIncognitoBlob(URL.createObjectURL(blob));
+}
+
 export class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
@@ -184,7 +222,8 @@ export async function api(path, { method = "GET", body, headers: extraHeaders, r
 export async function upload(file, path = "/api/upload") {
   const fd = new FormData();
   fd.append("file", file, file.name || "file");
-  const res = await fetchWithRetry(path, { method: "POST", headers: headers(), body: fd }, { retryNetwork: true });
+  const targetPath = (path === "/api/upload" && _incognito) ? "/api/upload?incognito=1" : path;
+  const res = await fetchWithRetry(targetPath, { method: "POST", headers: headers(), body: fd }, { retryNetwork: true });
   return handle(res);
 }
 
@@ -220,6 +259,7 @@ async function uploadChunked(file, onProgress, { signal } = {}) {
       index: i,
       total,
       data_b64: bytesToBase64(slice),
+      incognito: _incognito,
     });
 
     let ok = false;
@@ -281,7 +321,8 @@ export async function uploadWithProgress(file, onProgress, path = "/api/upload",
     new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(new DOMException("Aborted", "AbortError"));
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", currentBase + path, true);
+      const targetPath = (path === "/api/upload" && _incognito) ? "/api/upload?incognito=1" : path;
+      xhr.open("POST", currentBase + targetPath, true);
       xhr.timeout = 25000;
       const hdrs = headers();
       for (const [k, v] of Object.entries(hdrs)) xhr.setRequestHeader(k, v);

@@ -71,6 +71,16 @@ export function initAdmin(opts) {
       toast(err.message, true);
     }
   });
+  $("#content-filter-incognito")?.addEventListener("change", async (e) => {
+    const enabled = Boolean(e.target.checked);
+    try {
+      await api("/api/admin/content-filter", { method: "POST", body: { incognito_enabled: enabled } });
+      toast(enabled ? "Фильтр в режиме инкогнито включён" : "Фильтр в режиме инкогнито выключен");
+    } catch (err) {
+      e.target.checked = !enabled;
+      toast(err.message, true);
+    }
+  });
   $("#btn-save-filter-rules")?.addEventListener("click", async () => {
     const rules = ($("#content-filter-rules")?.value || "").trim();
     try {
@@ -1726,8 +1736,10 @@ async function loadContentFilter() {
   try {
     const cfg = await api("/api/admin/content-filter");
     const cb = $("#content-filter-global");
+    const cbInc = $("#content-filter-incognito");
     const ta = $("#content-filter-rules");
     if (cb) cb.checked = Boolean(cfg.global_enabled);
+    if (cbInc) cbInc.checked = Boolean(cfg.incognito_enabled);
     if (ta && document.activeElement !== ta) ta.value = cfg.rules || "";
   } catch {}
 }

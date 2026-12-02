@@ -63,6 +63,7 @@ const P = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   disc: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/>',
   mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5M8 22h8"/>',
+  incognito: '<path d="M2 11h20"/><path d="M5 11 7.2 5.2A2 2 0 0 1 9.07 4h5.86a2 2 0 0 1 1.87 1.2L19 11"/><circle cx="8" cy="16.5" r="2.5"/><circle cx="16" cy="16.5" r="2.5"/><path d="M10.5 16.5h3"/>',
 };
 
 export function icon(name, size = 18) {
