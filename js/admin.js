@@ -1229,7 +1229,7 @@ function renderInspImages(images, activeImg) {
           ? el(
               "details",
               { class: "more" },
-              el("summary", { text: "Промпт (теги Forge)" }),
+              el("summary", { text: "Итоговый промпт" }),
               el(
                 "div",
                 { class: "more-body" },

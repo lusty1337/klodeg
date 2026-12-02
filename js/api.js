@@ -167,13 +167,14 @@ async function fetchWithRetry(path, init, { retryNetwork = false } = {}) {
 }
 
 export async function api(path, { method = "GET", body, headers: extraHeaders, retryNetwork = false } = {}) {
-  const baseHeaders = body !== undefined ? { "Content-Type": "application/json" } : {};
+  const isForm = typeof FormData !== "undefined" && body instanceof FormData;
+  const baseHeaders = body !== undefined && !isForm ? { "Content-Type": "application/json" } : {};
   const res = await fetchWithRetry(
     path,
     {
       method,
       headers: headers({ ...baseHeaders, ...(extraHeaders || {}) }),
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: body !== undefined ? (isForm ? body : JSON.stringify(body)) : undefined,
     },
     { retryNetwork }
   );

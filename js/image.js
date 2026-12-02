@@ -1,10 +1,11 @@
 // Режим «Картинки»: прогрев Forge (админ), Qwen + локальные .md гайды -> фоновая генерация Forge с автопереподключением и ретраем.
-import { api, stream, streamGet, fileUrl, resolveApiBase } from "./api.js";
+import { api, upload, stream, streamGet, fileUrl, resolveApiBase } from "./api.js";
 import { $, $$, el, icon, setIcon, toast, lightbox, copyText, copyImage, openImageEditor, fmtReset, ask } from "./ui.js";
 
 let checkpoints = [];
 let gallery = [];
-let refPhotos = []; // [{id, name, url}] для I2I / Qwen-Image-Edit (до 2 фото)
+let refPhotos = []; // [{id, name, url, fullUrl}] прикреплённые фото (до 2)
+let lastImageInfo = null;
 let myUserId = null;
 let isAdmin = false;
 let canDetailedImage = false;
@@ -13,6 +14,8 @@ let lastUsage = null;
 let controller = null;
 let activeJobId = null;
 let activeKind = null; // "generate" | "warmup"
+let activeEngine = "forge";
+let activeModelName = "";
 let lastFailedKind = null;
 let onUsage = () => {};
 
@@ -51,33 +54,53 @@ export function initImage(opts) {
   $("#img-model").addEventListener("change", () => {
     applyDefaults();
     syncRefControls();
+    syncFormHint();
+    if (lastImageInfo) paintForgeBar(lastImageInfo);
   });
   $("#img-detailed")?.addEventListener("change", () => syncImageModeUi({ preserveValues: false }));
   $("#btn-img-add-ref")?.addEventListener("click", () => $("#img-ref-file")?.click());
   $("#img-ref-file")?.addEventListener("change", async (e) => {
     const flist = [...(e.target.files || [])];
     e.target.value = "";
-    for (const f of flist) {
-      if (refPhotos.length >= 2) {
-        toast("Максимум 2 фото-референса");
-        break;
-      }
-      try {
-        const fd = new FormData();
-        fd.append("file", f);
-        const att = await api("/api/upload", { method: "POST", body: fd });
-        if (att.kind !== "image") {
-          toast("Для референса подходят только изображения", true);
-          continue;
-        }
-        const url = await fileUrl(att.id, "?thumb=1");
-        refPhotos.push({ id: att.id, name: att.name, url });
-      } catch (err) {
-        toast(err.message || "Не удалось загрузить фото", true);
-      }
-    }
-    renderRefPhotos();
+    await uploadRefFiles(flist);
   });
+
+  // Вставка скопированного фото по Ctrl+V (в поле запроса или на вкладке картинок)
+  const handleImagePaste = async (e) => {
+    const view = $(".view-image");
+    if (!view || view.classList.contains("hidden")) return;
+    if (document.querySelector("dialog[open]")) return;
+    const files = extractClipboardImages(e.clipboardData);
+    if (!files.length) return;
+    e.preventDefault();
+    if (!canAttachPhoto()) {
+      toast("Выбранная модель не поддерживает прикрепление фото — переключите модель");
+      return;
+    }
+    await uploadRefFiles(files);
+  };
+  document.addEventListener("paste", handleImagePaste);
+
+  // Перетаскивание фото прямо в поле запроса
+  const composer = $("#img-composer");
+  if (composer) {
+    composer.addEventListener("dragover", (e) => {
+      if (!canAttachPhoto()) return;
+      if ([...(e.dataTransfer?.items || [])].some((it) => it.kind === "file")) {
+        e.preventDefault();
+        composer.classList.add("drag-over");
+      }
+    });
+    composer.addEventListener("dragleave", () => composer.classList.remove("drag-over"));
+    composer.addEventListener("drop", async (e) => {
+      composer.classList.remove("drag-over");
+      if (!canAttachPhoto()) return;
+      const imgs = [...(e.dataTransfer?.files || [])].filter((f) => (f.type || "").startsWith("image/"));
+      if (!imgs.length) return;
+      e.preventDefault();
+      await uploadRefFiles(imgs);
+    });
+  }
   for (const b of $$("#img-ratio button")) b.addEventListener("click", () => setSize(...b.dataset.size.split("x").map(Number)));
   for (const id of ["#img-width", "#img-height"]) $(id).addEventListener("change", () => {
     if (!isDetailedActive()) {
@@ -189,9 +212,15 @@ function syncImageModeUi({ preserveValues = false } = {}) {
   $("#img-steps").max = String(detailed ? 60 : FAST_MAX_STEPS);
 
   if (hint) {
-    hint.textContent = detailed
-      ? "Детальный режим: высокое разрешение, до 60 шагов и ADetailer."
-      : "Быстрый режим: до 20 шагов, компактный размер, без второго прохода.";
+    if (isAdmin) {
+      hint.textContent = detailed
+        ? "Детальный режим: высокое разрешение, до 60 шагов и ADetailer."
+        : "Быстрый режим: до 20 шагов, компактный размер, без второго прохода.";
+    } else {
+      hint.textContent = detailed
+        ? "Высокое разрешение и проработка мелких деталей (генерируется чуть дольше)."
+        : "Быстрый режим: компактный размер и быстрая генерация.";
+    }
   }
   fastHint?.classList.toggle("hidden", detailed);
   adLabel?.classList.toggle("hidden", !detailed);
@@ -212,10 +241,96 @@ function syncImageModeUi({ preserveValues = false } = {}) {
   syncRatio();
 }
 
+function selectedCheckpoint() {
+  return checkpoints.find((c) => c.filename === $("#img-model")?.value) || null;
+}
+
+function canAttachPhoto() {
+  const ck = selectedCheckpoint();
+  return Boolean(ck && (ck.supports_img2img || ck.supports_ref_edit));
+}
+
+function isImageFile(f) {
+  if (!f) return false;
+  if ((f.type || "").startsWith("image/")) return true;
+  return /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name || "");
+}
+
+function extractClipboardImages(dt) {
+  if (!dt) return [];
+  const out = [];
+  if (dt.items && dt.items.length) {
+    for (const item of dt.items) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (isImageFile(f)) out.push(f);
+      }
+    }
+  }
+  if (!out.length && dt.files && dt.files.length) {
+    for (const f of dt.files) {
+      if (isImageFile(f)) out.push(f);
+    }
+  }
+  return out;
+}
+
+async function uploadRefFiles(flist) {
+  if (!flist || !flist.length) return;
+  const plusBtn = $("#btn-img-add-ref");
+  if (plusBtn) plusBtn.disabled = true;
+  let added = 0;
+  try {
+    for (const raw of flist) {
+      if (refPhotos.length >= 2) {
+        toast("Можно прикрепить максимум 2 фото");
+        break;
+      }
+      const ext = (raw.type || "image/png").split("/")[1]?.replace("jpeg", "jpg") || "png";
+      const f = raw.name ? raw : new File([raw], `photo_${Date.now()}.${ext}`, { type: raw.type || "image/png" });
+      try {
+        const att = await upload(f);
+        if (att.kind !== "image") {
+          toast("Можно прикреплять только изображения", true);
+          continue;
+        }
+        const [url, fullUrl] = await Promise.all([
+          fileUrl(att.id, "?thumb=1"),
+          fileUrl(att.id, "?preview=1").catch(() => null),
+        ]);
+        refPhotos.push({ id: att.id, name: att.name, url, fullUrl: fullUrl || url });
+        added++;
+      } catch (err) {
+        toast(err.message || "Не удалось загрузить фото", true);
+      }
+    }
+  } finally {
+    if (plusBtn) plusBtn.disabled = refPhotos.length >= 2;
+  }
+  renderRefPhotos();
+  if (added === 1) toast("Фото прикреплено");
+  else if (added > 1) toast(`Прикреплено фото: ${added}`);
+}
+
 function renderRefPhotos() {
   const list = $("#img-ref-list");
+  const counter = $("#img-ref-counter");
+  const tip = $("#img-composer-tip");
+  const plusBtn = $("#btn-img-add-ref");
+  const allow = canAttachPhoto();
+  if (plusBtn) plusBtn.disabled = refPhotos.length >= 2;
+  if (counter) {
+    counter.textContent = `${refPhotos.length}/2`;
+    counter.classList.toggle("hidden", !refPhotos.length || !allow);
+  }
+  if (tip) {
+    const isTouch = window.matchMedia?.("(pointer: coarse)")?.matches;
+    if (refPhotos.length >= 2) tip.textContent = "Прикреплено 2 фото (максимум)";
+    else if (refPhotos.length === 1) tip.textContent = isTouch ? "Можно добавить ещё одно фото" : "Можно добавить ещё 1 фото или вставить (Ctrl+V)";
+    else tip.textContent = isTouch ? "Прикрепи фото кнопкой «+»" : "Прикрепи фото кнопкой «+» или вставь (Ctrl+V)";
+  }
   if (!list) return;
-  if (!refPhotos.length) {
+  if (!allow || !refPhotos.length) {
     list.replaceChildren();
     return;
   }
@@ -224,29 +339,50 @@ function renderRefPhotos() {
       el(
         "div",
         { class: "img-ref-thumb" },
-        el("img", { src: rf.url, alt: rf.name }),
+        el("img", {
+          src: rf.url,
+          alt: rf.name,
+          title: rf.name,
+          onclick: () => lightbox(rf.fullUrl || rf.url, { alt: rf.name }),
+        }),
         el("button", {
           type: "button",
           class: "img-ref-del",
-          title: "Убрать референс",
-          onclick: () => {
+          title: "Убрать фото",
+          "aria-label": "Убрать фото",
+          onclick: (e) => {
+            e.stopPropagation();
             refPhotos.splice(idx, 1);
             renderRefPhotos();
           },
-        }, icon("close", 12))
+        }, icon("close", 11))
       )
     )
   );
 }
 
 function syncRefControls() {
-  const ck = checkpoints.find((c) => c.filename === $("#img-model").value);
+  const ck = selectedCheckpoint();
   const canI2I = Boolean(ck && (ck.supports_img2img || ck.supports_ref_edit));
   const canWebRef = Boolean(ck && ck.supports_web_ref);
-  $("#img-refs-block")?.classList.toggle("hidden", !canI2I && !canWebRef);
+  $("#img-composer-bar")?.classList.toggle("hidden", !canI2I);
   $("#img-web-ref-wrap")?.classList.toggle("hidden", !canWebRef);
   $("#img-strength-field")?.classList.toggle("hidden", !canI2I || Boolean(ck?.supports_ref_edit));
   if (!canWebRef && $("#img-web-ref")) $("#img-web-ref").checked = false;
+  renderRefPhotos();
+}
+
+function syncFormHint() {
+  const formHint = $("#img-form-hint");
+  if (!formHint) return;
+  const ck = selectedCheckpoint();
+  if (isAdmin) {
+    formHint.textContent = ck?.engine === "sdcpp"
+      ? "Опиши сцену естественным языком — модель понимает прямые описания без тегов."
+      : "Пиши своими словами, можно с настройками: «1024 на 1024», «cfg 7». Модель сама соберёт промпт по инструкции.";
+  } else {
+    formHint.textContent = "Опиши своими словами, что хочешь увидеть — мы подберём стиль и детали автоматически.";
+  }
 }
 
 function setSize(w, h) {
@@ -261,29 +397,57 @@ function syncRatio() {
 }
 
 function paintForgeBar(info) {
+  lastImageInfo = info || lastImageInfo;
+  if (!lastImageInfo) return;
+  const ck = selectedCheckpoint();
+  const isSdcpp = ck?.engine === "sdcpp";
+  const titleEl = $("#img-engine-title");
   const tag = $("#img-forge-state");
-  if (tag) {
-    if (info.forge_online && info.forge_warmed) {
-      tag.textContent = "Прогрет · модель выгружена";
-      tag.className = "status-tag ok";
-    } else if (info.forge_online) {
-      tag.textContent = "Запущен (API)";
-      tag.className = "status-tag ok";
-    } else {
-      tag.textContent = "Выключен";
-      tag.className = "status-tag";
-    }
-  }
   const hint = $("#img-guides-hint");
-  if (hint && checkpoints.length) {
-    const withGuide = checkpoints.filter((c) => c.guide_file);
-    const loaded = withGuide.filter((c) => c.guide_loaded).length;
-    const filesText = withGuide.map((c) => `${c.guide_file}${c.guide_loaded ? " ✓" : ""}`).join(", ");
-    hint.textContent = withGuide.length
-      ? `Инструкции .md (${loaded}/${withGuide.length}): ${filesText}`
-      : "Скрытый запуск Forge без браузера · прогревает модель и освобождает VRAM для Qwen";
+  const warmBtn = $("#btn-img-warmup");
+
+  if (isSdcpp) {
+    if (titleEl) titleEl.textContent = "sd.cpp · CUDA 12";
+    if (tag) {
+      if (ck.installed !== false) {
+        tag.textContent = "Готов к работе";
+        tag.className = "status-tag ok";
+      } else {
+        tag.textContent = "Модель скачивается…";
+        tag.className = "status-tag warn";
+      }
+    }
+    if (hint) {
+      hint.textContent = ck.installed !== false
+        ? `${ck.short_label || ck.label} · запускается по запросу и сразу освобождает VRAM`
+        : `Ещё скачивается: ${(ck.missing || []).join(", ") || "файлы модели"}`;
+    }
+    warmBtn?.classList.add("hidden");
+  } else {
+    if (titleEl) titleEl.textContent = "Forge API";
+    if (tag) {
+      if (lastImageInfo.forge_online && lastImageInfo.forge_warmed) {
+        tag.textContent = "Прогрет · модель выгружена";
+        tag.className = "status-tag ok";
+      } else if (lastImageInfo.forge_online) {
+        tag.textContent = "Запущен (API)";
+        tag.className = "status-tag ok";
+      } else {
+        tag.textContent = "Выключен";
+        tag.className = "status-tag";
+      }
+    }
+    if (hint && checkpoints.length) {
+      const withGuide = checkpoints.filter((c) => c.guide_file);
+      const loaded = withGuide.filter((c) => c.guide_loaded).length;
+      const filesText = withGuide.map((c) => `${c.guide_file}${c.guide_loaded ? " ✓" : ""}`).join(", ");
+      hint.textContent = withGuide.length
+        ? `Инструкции .md (${loaded}/${withGuide.length}): ${filesText}`
+        : "Скрытый запуск Forge без браузера · прогревает модель и освобождает VRAM для Qwen";
+    }
+    warmBtn?.classList.remove("hidden");
   }
-  paintActiveJobBanner(info.active_job || null, Number(info.queue_length || 0));
+  paintActiveJobBanner(lastImageInfo.active_job || null, Number(lastImageInfo.queue_length || 0));
 }
 
 function paintActiveJobBanner(job, queueLen = 0) {
@@ -372,13 +536,7 @@ export async function loadImageMode() {
       applyDefaults();
     }
     syncRefControls();
-    renderRefPhotos();
-    const formHint = $("#img-form-hint");
-    if (formHint) {
-      formHint.textContent = isAdmin
-        ? "Пиши своими словами, можно с настройками: «1024 на 1024», «cfg 7». Модель сама соберёт промпт по инструкции."
-        : "Опиши своими словами, что хочешь увидеть — мы подберём стиль и детали автоматически.";
-    }
+    syncFormHint();
     if (!isAdmin) $("#img-plan")?.classList.add("hidden");
     paintForgeBar(info);
     paintQuotaChip(info.usage);
@@ -431,7 +589,7 @@ function showError(message, kind = "generate", canRetry = true) {
   const box = $("#img-error-box");
   const txt = $("#img-error-text");
   const btn = $("#btn-img-retry");
-  if (txt) txt.textContent = message || "Ошибка Forge. Можно попробовать снова.";
+  if (txt) txt.textContent = message || "Ошибка генерации. Можно попробовать снова.";
   if (btn) {
     btn.classList.toggle("hidden", !canRetry);
     const label = btn.querySelector("span:last-child");
@@ -468,11 +626,32 @@ async function cancelActive() {
   if (controller) controller.abort();
 }
 
+function syncActiveModelFromId(modelId) {
+  if (!modelId) return;
+  const ck = checkpoints.find((c) => c.filename === modelId);
+  if (ck) {
+    activeEngine = ck.engine || (String(modelId).startsWith("sdcpp:") ? "sdcpp" : "forge");
+    activeModelName = ck.short_label || (activeEngine === "sdcpp" ? "sd.cpp" : "Forge");
+  } else if (String(modelId).startsWith("sdcpp:")) {
+    activeEngine = "sdcpp";
+    activeModelName = modelId.includes("qwen") ? "Qwen-Image-Edit" : "Z-Image-Turbo";
+  } else {
+    activeEngine = "forge";
+    activeModelName = "Forge";
+  }
+}
+
 async function runImageFlow({ kind, startRequest }) {
   clearError();
   const abort = new AbortController();
   controller = abort;
   activeKind = kind;
+  if (kind === "warmup") {
+    activeEngine = "forge";
+    activeModelName = "Forge";
+  } else {
+    syncActiveModelFromId($("#img-model")?.value);
+  }
   setBusy(true, kind === "warmup" ? "Запускаю прогрев Forge…" : (isAdmin ? "Запускаю…" : "Рисую…"), kind);
   setProgress(3);
 
@@ -486,6 +665,8 @@ async function runImageFlow({ kind, startRequest }) {
       case "snapshot":
         if (ev.job_id) activeJobId = ev.job_id;
         if (ev.kind) activeKind = ev.kind;
+        if (ev.model) syncActiveModelFromId(ev.model);
+        if (ev.plan?.model) syncActiveModelFromId(ev.plan.model);
         if (isAdmin && ev.plan) showPlan(ev.plan);
         if (isAdmin) paintActiveJobBanner(ev);
         if (ev.queue_pos > 0) {
@@ -505,18 +686,24 @@ async function runImageFlow({ kind, startRequest }) {
         break;
       }
       case "stage":
+        if (ev.engine) activeEngine = ev.engine;
+        if (ev.model_name) activeModelName = ev.model_name;
         setBusy(true, isAdmin ? (ev.text || "") : "Рисую…", activeKind);
         if (typeof ev.progress === "number") setProgress(ev.progress);
         else if (STAGE_PCT[ev.stage]) setProgress(STAGE_PCT[ev.stage]);
         break;
       case "plan":
+        if (ev.plan?.model) syncActiveModelFromId(ev.plan.model);
         if (isAdmin && ev.plan) showPlan(ev.plan);
         break;
       case "progress": {
+        if (ev.engine) activeEngine = ev.engine;
+        if (ev.model_name) activeModelName = ev.model_name;
         const p = Math.max(0, Math.min(100, ev.progress || 0));
         setProgress(44 + Math.round(p * 0.46));
+        const engineLabel = activeEngine === "sdcpp" ? (activeModelName || "sd.cpp") : "Forge";
         const label = isAdmin
-          ? `Forge рисует: ${p}%${ev.eta ? ` · осталось ~${Math.round(ev.eta)} с` : ""}`
+          ? `${engineLabel} рисует: ${p}%${ev.eta ? ` · осталось ~${Math.round(ev.eta)} с` : ""}`
           : (p > 0 ? `Рисую: ${p}%` : "Рисую…");
         setBusy(true, label, activeKind);
         break;
@@ -552,7 +739,7 @@ async function runImageFlow({ kind, startRequest }) {
         finished = true;
         activeJobId = null;
         paintActiveJobBanner(null);
-        failedMsg = ev.message || "Ошибка Forge";
+        failedMsg = ev.message || "Ошибка генерации";
         canRetry = ev.can_retry !== false;
         showError(failedMsg, activeKind, canRetry);
         toast(failedMsg, true);
@@ -684,7 +871,7 @@ async function start() {
     clip_skip: 2,
     seed: seedRaw === "" ? -1 : Number(seedRaw),
     adetailer: detailed ? Boolean($("#img-adetailer").checked) : false,
-    ref_attachments: refPhotos.map((r) => r.id),
+    ref_attachments: canAttachPhoto() ? refPhotos.map((r) => r.id) : [],
     web_ref: Boolean($("#img-web-ref")?.checked),
     strength: Number($("#img-strength")?.value) || 0.65,
     client_job_id: genJobId(),

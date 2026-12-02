@@ -365,10 +365,10 @@
           <div class="card img-forge-bar hidden" id="img-forge-bar" data-admin>
             <div class="img-forge-meta">
               <div class="img-forge-head">
-                <strong>Forge API</strong>
-                <span class="status-tag" id="img-forge-state">Выключен</span>
+                <strong id="img-engine-title">Движок генерации</strong>
+                <span class="status-tag" id="img-forge-state">Готов</span>
               </div>
-              <p class="hint" id="img-guides-hint">Скрытый запуск без браузера · прогревает модель и освобождает VRAM для Qwen</p>
+              <p class="hint" id="img-guides-hint"></p>
               <p class="hint img-forge-active-hint hidden" id="img-forge-active-hint"></p>
             </div>
             <div class="img-forge-actions">
@@ -379,29 +379,33 @@
           <div class="image-layout">
             <form id="img-form" class="card img-form">
               <div id="img-quota-chip" class="img-quota-chip hidden" role="status"></div>
-              <label class="field">Что нарисовать
-                <textarea id="img-request" rows="4" placeholder="Девушка-киберпанк на крыше под неоновым дождём, кинематографичный свет…"></textarea>
-              </label>
-              <p class="hint" id="img-form-hint">Пиши своими словами, можно с настройками: «1024 на 1024», «cfg 7». Модель сама соберёт промпт по инструкции.</p>
+              <div class="field">
+                <span>Что нарисовать</span>
+                <div class="img-composer" id="img-composer">
+                  <div class="img-ref-list" id="img-ref-list"></div>
+                  <textarea id="img-request" rows="4" placeholder="Опиши, что хочешь увидеть…"></textarea>
+                  <div class="img-composer-bar hidden" id="img-composer-bar">
+                    <button type="button" class="img-plus-btn" id="btn-img-add-ref" aria-label="Прикрепить фото" title="Прикрепить фото (или Ctrl+V)">
+                      <span data-icon="plus" data-size="18"></span>
+                    </button>
+                    <input type="file" id="img-ref-file" accept="image/*" multiple hidden>
+                    <span class="img-composer-tip" id="img-composer-tip">Прикрепи фото или вставь (Ctrl+V)</span>
+                    <span class="img-ref-counter hidden" id="img-ref-counter"></span>
+                  </div>
+                </div>
+              </div>
+              <p class="hint" id="img-form-hint">Опиши своими словами, что хочешь увидеть — мы подберём стиль и детали автоматически.</p>
 
               <label class="field">Модель
                 <select id="img-model"></select>
               </label>
 
-              <div class="img-refs-block hidden" id="img-refs-block">
-                <div class="img-refs-head">
-                  <span>Фото-референсы <span class="muted">· I2I (до 2 фото)</span></span>
-                  <button type="button" class="btn small" id="btn-img-add-ref"><span data-icon="paperclip" data-size="14"></span>Добавить фото</button>
-                  <input type="file" id="img-ref-file" accept="image/*" multiple hidden>
-                </div>
-                <div class="img-ref-list" id="img-ref-list"></div>
-                <div class="img-web-ref-wrap hidden" id="img-web-ref-wrap">
-                  <label class="switch">
-                    <input type="checkbox" id="img-web-ref">
-                    <span></span>Найти референс в интернете
-                  </label>
-                  <p class="hint">Если персонаж/человек не загружен вручную (например, герой из Доты) — ИИ найдёт его фото в сети и сгенерирует по нему.</p>
-                </div>
+              <div class="img-web-ref-wrap hidden" id="img-web-ref-wrap">
+                <label class="switch">
+                  <input type="checkbox" id="img-web-ref">
+                  <span></span>Найти фото в интернете
+                </label>
+                <p class="hint">Если нужного персонажа или человека нет на фото — ИИ сам найдёт его в сети.</p>
               </div>
 
               <div class="field">Формат
@@ -418,10 +422,10 @@
                   <input type="checkbox" id="img-detailed">
                   <span></span>Детальная генерация
                 </label>
-                <p class="hint" id="img-detailed-hint">Быстрый режим: до 20 шагов, компактный размер, без второго прохода.</p>
+                <p class="hint" id="img-detailed-hint">Быстрый режим: компактный размер и быстрая генерация.</p>
               </div>
 
-              <details class="more">
+              <details class="more" id="img-advanced-details" data-admin>
                 <summary>Тонкие настройки</summary>
                 <div class="more-body">
                   <p class="hint hidden" id="img-fast-hint">Быстрый режим: разрешение ограничено до 960 px, максимум 20 шагов, без апскейла и ADetailer.</p>
@@ -440,7 +444,7 @@
                     </label>
                   </div>
                   <label class="field"><span>Seed <span class="muted">· пусто = случайный</span></span><input id="img-seed" type="number" inputmode="numeric" placeholder="-1"></label>
-                  <label class="field hidden" id="img-strength-field"><span>Сила I2I <span class="muted">· 0.1–1.0 (для референса)</span></span><input id="img-strength" type="number" inputmode="decimal" step="0.05" min="0.1" max="1.0" value="0.65"></label>
+                  <label class="field hidden" id="img-strength-field"><span>Сила изменений по фото <span class="muted">· 0.1–1.0</span></span><input id="img-strength" type="number" inputmode="decimal" step="0.05" min="0.1" max="1.0" value="0.65"></label>
                   <label class="switch" id="img-adetailer-label"><input type="checkbox" id="img-adetailer"><span></span>ADetailer: исправлять лица</label>
                   <label class="switch" data-admin><input type="checkbox" id="img-direct"><span></span>Мой промпт как есть, без ИИ</label>
                   <label class="field" data-admin><span>Негативный промпт <span class="muted">· для прямого режима</span></span>
