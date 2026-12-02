@@ -202,10 +202,10 @@ function bytesToBase64(bytes) {
   return btoa(bin);
 }
 
-/** Почанковая загрузка (20 КБ): не залипает на 99% в SSH-туннелях (localhost.run) и даёт честный прогресс от сервера. */
+/** Почанковая загрузка (8 КБ): проходит даже через сильно задушенные SSH-туннели (localhost.run) и даёт честный прогресс от сервера. */
 async function uploadChunked(file, onProgress, { signal } = {}) {
   const buf = new Uint8Array(await file.arrayBuffer());
-  const chunkSize = 20 * 1024;
+  const chunkSize = 8 * 1024;
   const total = Math.max(1, Math.ceil(buf.length / chunkSize));
   const uploadId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
   const fname = file.name || "photo.jpg";
@@ -227,7 +227,7 @@ async function uploadChunked(file, onProgress, { signal } = {}) {
     for (let attempt = 0; attempt < 3 && !ok; attempt++) {
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 15000);
+      const timer = setTimeout(() => ctrl.abort(), 35000);
       const onOuterAbort = () => ctrl.abort();
       signal?.addEventListener("abort", onOuterAbort, { once: true });
       try {
@@ -268,7 +268,7 @@ async function uploadChunked(file, onProgress, { signal } = {}) {
 
 /** Загрузка файла с честным прогрессом (0–100%), защитой от зависания на 99% и почанковой отправкой через туннель. */
 export async function uploadWithProgress(file, onProgress, path = "/api/upload", { signal } = {}) {
-  if (path === "/api/upload" && isRemoteTunnel() && file.size > 16 * 1024) {
+  if (path === "/api/upload" && isRemoteTunnel() && file.size > 6 * 1024) {
     try {
       return await uploadChunked(file, onProgress, { signal });
     } catch (err) {
