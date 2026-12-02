@@ -64,8 +64,6 @@ export function initImage(opts) {
     if (lastImageInfo) paintForgeBar(lastImageInfo);
   });
   $("#img-detailed")?.addEventListener("change", () => {
-    const up = $("#img-upscale");
-    if (up && isDetailedActive()) up.checked = true;
     syncImageModeUi({ preserveValues: false });
   });
   $("#btn-img-add-ref")?.addEventListener("click", () => $("#img-ref-file")?.click());
@@ -246,6 +244,7 @@ function syncImageModeUi({ preserveValues = false } = {}) {
   const detailed = isDetailedActive();
   const isSdcpp = isSelectedSdcpp();
   upRow?.classList.toggle("hidden", !isSdcpp);
+  renderLoraChips();
   const presets = detailed ? DETAILED_RATIOS : (isSdcpp ? SDCPP_FAST_RATIOS : FAST_RATIOS);
   const btns = $$("#img-ratio button[data-size]");
   let activeIdx = btns.findIndex((b) => b.getAttribute("aria-pressed") === "true");
@@ -290,6 +289,48 @@ function syncImageModeUi({ preserveValues = false } = {}) {
     if (curSteps > FAST_MAX_STEPS) $("#img-steps").value = FAST_MAX_STEPS;
   }
   syncRatio();
+}
+
+const selectedLoras = new Set();
+
+function renderLoraChips() {
+  const row = $("#img-loras-row");
+  const list = $("#img-loras-list");
+  if (!row || !list) return;
+  const ck = selectedCheckpoint();
+  const loras = Array.isArray(ck?.loras) ? ck.loras : [];
+  row.classList.toggle("hidden", !loras.length);
+  if (!loras.length) return;
+  const validIds = new Set(loras.map((l) => l.id));
+  for (const id of [...selectedLoras]) {
+    if (!validIds.has(id)) selectedLoras.delete(id);
+  }
+  const key = loras.map((l) => l.id).join("|");
+  if (list.dataset.key !== key) {
+    list.dataset.key = key;
+    list.replaceChildren(
+      ...loras.map((l) =>
+        el("button", {
+          type: "button",
+          class: "img-lora-chip",
+          "data-id": l.id,
+          "aria-pressed": String(selectedLoras.has(l.id)),
+          title: l.desc || l.label,
+          text: l.label,
+          onclick: (e) => {
+            const btn = e.currentTarget;
+            if (selectedLoras.has(l.id)) selectedLoras.delete(l.id);
+            else selectedLoras.add(l.id);
+            btn.setAttribute("aria-pressed", String(selectedLoras.has(l.id)));
+          },
+        })
+      )
+    );
+  } else {
+    for (const b of list.children) {
+      b.setAttribute("aria-pressed", String(selectedLoras.has(b.dataset.id)));
+    }
+  }
 }
 
 function selectedCheckpoint() {
@@ -1081,7 +1122,8 @@ async function start() {
     web_ref: Boolean($("#img-web-ref")?.checked),
     strength: Number($("#img-strength")?.value) || 0.65,
     match_source_aspect: Boolean(sourceRatioSelected && refIds.length > 0),
-    upscale: Boolean(isSdcpp && ($("#img-upscale")?.checked || detailed)),
+    upscale: Boolean(isSdcpp && $("#img-upscale")?.checked),
+    loras: isSdcpp ? [...selectedLoras] : [],
     client_job_id: genJobId(),
     incognito: isIncognito(),
   };

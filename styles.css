@@ -1536,6 +1536,12 @@ dialog.sheet form { display: flex; flex-direction: column; max-height: inherit; 
   background: var(--surface-2); border: 1px solid var(--border);
 }
 .img-mode-row .hint { margin: 0; font-size: 12px; line-height: 1.4; }
+.img-loras-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.img-loras-label { font-size: 13.5px; font-weight: 500; color: var(--text-2); }
+.img-loras-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.img-lora-chip { padding: 6px 11px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
+.img-lora-chip:hover { border-color: var(--accent); color: var(--text); }
+.img-lora-chip[aria-pressed="true"] { background: color-mix(in oklab, var(--accent) 16%, var(--surface)); border-color: var(--accent); color: var(--accent); }
 
 .pending-users-list { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .pending-user-card {

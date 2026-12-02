@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400..600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="styles.css?v=cfe968af8b">
+  <link rel="stylesheet" href="styles.css?v=e1cb0c0984">
   <script>
     // тема и бренд до первой отрисовки, чтобы интерфейс не мигал
     try {
@@ -30,7 +30,7 @@
       document.documentElement.dataset.brand = brand;
     } catch {}
   </script>
-  <script src="config.js?v=cfe968af8b"></script>
+  <script src="config.js?v=e1cb0c0984"></script>
   <script src="vendor/marked.min.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/katex/katex.min.js"></script>
@@ -444,6 +444,14 @@
                   <span></span>Апскейл (чёткость 2×)
                 </label>
                 <p class="hint" id="img-upscale-hint">Дополнительное повышение резкости и детализации через 4x-UltraSharp (+5 сек).</p>
+              </div>
+
+              <div class="img-mode-row hidden" id="img-loras-row">
+                <div class="img-loras-head">
+                  <span class="img-loras-label">Модули улучшения (LoRA)</span>
+                </div>
+                <div class="img-loras-chips" id="img-loras-list"></div>
+                <p class="hint">Нативные LoRA для Qwen-Image-Edit 2511 — можно комбинировать между собой.</p>
               </div>
 
               <details class="more" id="img-advanced-details" data-admin>
@@ -1263,7 +1271,7 @@
   </dialog>
 
   <div id="toasts" class="toasts" popover="manual" role="status" aria-live="polite"></div>
-  <script type="importmap">{"imports": {"./js/admin.js": "./js/admin.js?v=cfe968af8b", "./js/agents.js": "./js/agents.js?v=cfe968af8b", "./js/api.js": "./js/api.js?v=cfe968af8b", "./js/chat.js": "./js/chat.js?v=cfe968af8b", "./js/image.js": "./js/image.js?v=cfe968af8b", "./js/main.js": "./js/main.js?v=cfe968af8b", "./js/music.js": "./js/music.js?v=cfe968af8b", "./js/stems.js": "./js/stems.js?v=cfe968af8b", "./js/ui.js": "./js/ui.js?v=cfe968af8b", "./js/voice.js": "./js/voice.js?v=cfe968af8b", "./js/voice_clone.js": "./js/voice_clone.js?v=cfe968af8b", "./js/yolo.js": "./js/yolo.js?v=cfe968af8b"}}</script>
-  <script type="module" src="js/main.js?v=cfe968af8b"></script>
+  <script type="importmap">{"imports": {"./js/admin.js": "./js/admin.js?v=e1cb0c0984", "./js/agents.js": "./js/agents.js?v=e1cb0c0984", "./js/api.js": "./js/api.js?v=e1cb0c0984", "./js/chat.js": "./js/chat.js?v=e1cb0c0984", "./js/image.js": "./js/image.js?v=e1cb0c0984", "./js/main.js": "./js/main.js?v=e1cb0c0984", "./js/music.js": "./js/music.js?v=e1cb0c0984", "./js/stems.js": "./js/stems.js?v=e1cb0c0984", "./js/ui.js": "./js/ui.js?v=e1cb0c0984", "./js/voice.js": "./js/voice.js?v=e1cb0c0984", "./js/voice_clone.js": "./js/voice_clone.js?v=e1cb0c0984", "./js/yolo.js": "./js/yolo.js?v=e1cb0c0984"}}</script>
+  <script type="module" src="js/main.js?v=e1cb0c0984"></script>
 </body>
 </html>
