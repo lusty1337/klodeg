@@ -185,6 +185,8 @@ async function handle(res) {
 function headers(extra = {}) {
   const h = { ...extra };
   if (auth.token) h.Authorization = `Bearer ${auth.token}`;
+  // у Pinggy Free этот заголовок отключает HTML-заглушку для мобильных браузеров
+  if (/pinggy/i.test(currentBase)) h["X-Pinggy-No-Screen"] = "1";
   return h;
 }
 
