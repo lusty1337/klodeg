@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400..600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="styles.css?v=80bbf75b99">
+  <link rel="stylesheet" href="styles.css?v=7b9317f58a">
   <script>
     // тема и бренд до первой отрисовки, чтобы интерфейс не мигал
     try {
@@ -30,7 +30,7 @@
       document.documentElement.dataset.brand = brand;
     } catch {}
   </script>
-  <script src="config.js?v=80bbf75b99"></script>
+  <script src="config.js?v=7b9317f58a"></script>
   <script src="vendor/marked.min.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/katex/katex.min.js"></script>
@@ -865,6 +865,24 @@
             </div>
           </div>
 
+          <div class="card" id="content-filter-card">
+            <div class="card-head">
+              <div class="card-title"><span class="card-ico" data-icon="shield"></span><div><h3>Фильтр запрещённого контента</h3><p class="hint" id="content-filter-hint">Проверяет запросы в чате и перед генерацией картинок, музыки и голоса. Можно переопределять индивидуально на каждом пользователе.</p></div></div>
+              <label class="switch" aria-label="Глобальный фильтр контента"><input type="checkbox" id="content-filter-global"><span></span></label>
+            </div>
+            <details class="more">
+              <summary>Правила фильтра (что запрещено)</summary>
+              <div class="more-body">
+                <label class="field">Список запрещённых тем для оценки запроcов
+                  <textarea id="content-filter-rules" rows="3" maxlength="2000"></textarea>
+                </label>
+                <div class="btn-row">
+                  <button class="btn small primary" type="button" id="btn-save-filter-rules"><span data-icon="check" data-size="14"></span>Сохранить правила</button>
+                </div>
+              </div>
+            </details>
+          </div>
+
           <div class="card hidden" id="pending-users-card">
             <div class="card-head">
               <div class="card-title"><span class="card-ico" data-icon="clock"></span><div><h3>Заявки на доступ</h3><p class="hint">Новые регистрации. Настрой права и лимиты и выбери, разрешить ли доступ к ИИ.</p></div></div>
@@ -887,6 +905,22 @@
               <button class="btn small" id="btn-add-user"><span data-icon="plus" data-size="15"></span>Добавить</button>
             </div>
             <div id="users" class="users-list"></div>
+          </div>
+
+          <div class="card" id="storage-purge-card">
+            <div class="card-head">
+              <div class="card-title"><span class="card-ico" data-icon="trash"></span><div><h3>Очистка базы данных и диска</h3><p class="hint">Выбери категории для удаления с диска и из БД. Учётные записи пользователей останутся нетронутыми.</p></div></div>
+              <div class="row">
+                <span class="status-tag" id="storage-total-tag">…</span>
+                <button class="icon-btn" type="button" id="btn-storage-refresh" aria-label="Обновить размер" title="Обновить статистику"><span data-icon="refresh" data-size="16"></span></button>
+              </div>
+            </div>
+            <div class="purge-grid" id="purge-cats-grid"></div>
+            <div class="btn-row">
+              <button class="btn small ghost" type="button" id="btn-purge-all-cats">Выбрать всё</button>
+              <button class="btn small ghost" type="button" id="btn-purge-none-cats">Снять всё</button>
+              <button class="btn small danger" type="button" id="btn-purge-run"><span data-icon="trash" data-size="14"></span>Очистить выбранное</button>
+            </div>
           </div>
         </div>
       </section>
@@ -1101,17 +1135,23 @@
         </div>
       </div>
       <div class="insp-tabs" role="tablist" aria-label="Разделы инспектора">
-        <button type="button" class="insp-tab-btn" id="insp-tab-chats" role="tab" aria-selected="true">
-          <span data-icon="chat" data-size="15"></span>
-          <span>Чаты</span>
-          <span class="insp-tab-count" id="insp-tab-chats-count">0</span>
-        </button>
-        <button type="button" class="insp-tab-btn" id="insp-tab-images" role="tab" aria-selected="false">
-          <span data-icon="image" data-size="15"></span>
-          <span>Картинки</span>
-          <span class="insp-tab-count" id="insp-tab-images-count">0</span>
-          <i class="chat-gen-dot hidden" id="insp-tab-images-dot" aria-hidden="true"></i>
-        </button>
+        <div class="insp-tabs-left">
+          <button type="button" class="insp-tab-btn" id="insp-tab-chats" role="tab" aria-selected="true">
+            <span data-icon="chat" data-size="15"></span>
+            <span>Чаты</span>
+            <span class="insp-tab-count" id="insp-tab-chats-count">0</span>
+          </button>
+          <button type="button" class="insp-tab-btn" id="insp-tab-images" role="tab" aria-selected="false">
+            <span data-icon="image" data-size="15"></span>
+            <span>Картинки</span>
+            <span class="insp-tab-count" id="insp-tab-images-count">0</span>
+            <i class="chat-gen-dot hidden" id="insp-tab-images-dot" aria-hidden="true"></i>
+          </button>
+        </div>
+        <div class="insp-tabs-actions">
+          <button type="button" class="btn small ghost danger-text" id="insp-clear-section"><span data-icon="trash" data-size="14"></span><span>Удалить все чаты</span></button>
+          <button type="button" class="btn small danger" id="insp-clear-all"><span data-icon="trash" data-size="14"></span><span>Удалить всё</span></button>
+        </div>
       </div>
       <div class="inspector-body" id="insp-body" data-mobile-step="list">
         <aside class="inspector-list" id="insp-chat-list"></aside>
@@ -1170,7 +1210,7 @@
   </dialog>
 
   <div id="toasts" class="toasts" popover="manual" role="status" aria-live="polite"></div>
-  <script type="importmap">{"imports": {"./js/admin.js": "./js/admin.js?v=80bbf75b99", "./js/agents.js": "./js/agents.js?v=80bbf75b99", "./js/api.js": "./js/api.js?v=80bbf75b99", "./js/chat.js": "./js/chat.js?v=80bbf75b99", "./js/image.js": "./js/image.js?v=80bbf75b99", "./js/main.js": "./js/main.js?v=80bbf75b99", "./js/music.js": "./js/music.js?v=80bbf75b99", "./js/stems.js": "./js/stems.js?v=80bbf75b99", "./js/ui.js": "./js/ui.js?v=80bbf75b99", "./js/voice.js": "./js/voice.js?v=80bbf75b99", "./js/voice_clone.js": "./js/voice_clone.js?v=80bbf75b99", "./js/yolo.js": "./js/yolo.js?v=80bbf75b99"}}</script>
-  <script type="module" src="js/main.js?v=80bbf75b99"></script>
+  <script type="importmap">{"imports": {"./js/admin.js": "./js/admin.js?v=7b9317f58a", "./js/agents.js": "./js/agents.js?v=7b9317f58a", "./js/api.js": "./js/api.js?v=7b9317f58a", "./js/chat.js": "./js/chat.js?v=7b9317f58a", "./js/image.js": "./js/image.js?v=7b9317f58a", "./js/main.js": "./js/main.js?v=7b9317f58a", "./js/music.js": "./js/music.js?v=7b9317f58a", "./js/stems.js": "./js/stems.js?v=7b9317f58a", "./js/ui.js": "./js/ui.js?v=7b9317f58a", "./js/voice.js": "./js/voice.js?v=7b9317f58a", "./js/voice_clone.js": "./js/voice_clone.js?v=7b9317f58a", "./js/yolo.js": "./js/yolo.js?v=7b9317f58a"}}</script>
+  <script type="module" src="js/main.js?v=7b9317f58a"></script>
 </body>
 </html>

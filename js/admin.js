@@ -27,6 +27,7 @@ let inspChats = [];
 let inspImages = [];
 let inspActiveImage = null;
 let inspTab = "chats";
+let inspAdminHidden = false;
 let lastInspListKey = "";
 let lastInspThreadKey = "";
 let lastInspImagesKey = "";
@@ -57,6 +58,37 @@ export function initAdmin(opts) {
   });
   $("#insp-tab-chats")?.addEventListener("click", () => switchInspTab("chats"));
   $("#insp-tab-images")?.addEventListener("click", () => switchInspTab("images"));
+  $("#insp-clear-section")?.addEventListener("click", () => clearInspScope(inspTab === "images" ? "images" : "chats"));
+  $("#insp-clear-all")?.addEventListener("click", () => clearInspScope("all"));
+  $("#content-filter-global")?.addEventListener("change", async (e) => {
+    const enabled = Boolean(e.target.checked);
+    try {
+      await api("/api/admin/content-filter", { method: "POST", body: { global_enabled: enabled } });
+      toast(enabled ? "Глобальный фильтр контента включён" : "Глобальный фильтр контента выключен");
+      refreshAdminQuiet();
+    } catch (err) {
+      e.target.checked = !enabled;
+      toast(err.message, true);
+    }
+  });
+  $("#btn-save-filter-rules")?.addEventListener("click", async () => {
+    const rules = ($("#content-filter-rules")?.value || "").trim();
+    try {
+      const cfg = await api("/api/admin/content-filter", { method: "POST", body: { rules } });
+      if ($("#content-filter-rules")) $("#content-filter-rules").value = cfg.rules || "";
+      toast("Правила фильтра сохранены");
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  $("#btn-storage-refresh")?.addEventListener("click", () => loadStorageInfo(true));
+  $("#btn-purge-all-cats")?.addEventListener("click", () => {
+    document.querySelectorAll('#purge-cats-grid input[type="checkbox"]').forEach((c) => { c.checked = true; });
+  });
+  $("#btn-purge-none-cats")?.addEventListener("click", () => {
+    document.querySelectorAll('#purge-cats-grid input[type="checkbox"]').forEach((c) => { c.checked = false; });
+  });
+  $("#btn-purge-run")?.addEventListener("click", runStoragePurge);
   $("#btn-llm-start").addEventListener("click", async () => {
     $("#btn-llm-start").disabled = true;
     try {
@@ -216,6 +248,8 @@ export async function loadAdmin(currentUser, aiLocked) {
   loadLlm().then((st) => {
     if (st === "loading") pollLlm();
   });
+  loadContentFilter();
+  loadStorageInfo(false);
   startAdminPoll();
   try {
     const [users, imgModels] = await Promise.all([
@@ -1032,12 +1066,56 @@ function openUserDetail(u) {
   });
   const swApi = permSwitch(u, "api", "Отображение и доступ к API", { allowAdminToggle: true });
 
+  // Скрыть контент пользователя от админа + индивидуальный фильтр запрещённого контента
+  let hideSwitchNode = null;
+  let filterFieldNode = null;
+  if (!self && !isAdminUser) {
+    const cbHide = el("input", { type: "checkbox", checked: Boolean(u.admin_hide_content) });
+    cbHide.addEventListener("change", async () => {
+      const ok = await patch(u, { admin_hide_content: cbHide.checked });
+      if (!ok) {
+        cbHide.checked = !cbHide.checked;
+        return;
+      }
+      u.admin_hide_content = cbHide.checked;
+      toast(cbHide.checked ? `Контент ${u.username} скрыт от вас` : `Просмотр контента ${u.username} возвращён`);
+      refreshAdminQuiet();
+    });
+    hideSwitchNode = el(
+      "div",
+      { class: "user-privacy-block" },
+      el("label", { class: "switch" }, cbHide, el("span"), "Скрыть чаты и генерации от меня"),
+      el("p", { class: "hint", text: "Вы не будете видеть запросы и картинки этого пользователя в инспекторе, даже если он не отключал сбор данных." })
+    );
+
+    const selFilter = el(
+      "select",
+      { "aria-label": `Фильтр контента для ${u.username}` },
+      el("option", { value: "inherit", text: "Как глобально (по умолчанию)" }),
+      el("option", { value: "on", text: "Всегда включён (блокировать запрещёнку)" }),
+      el("option", { value: "off", text: "Всегда выключен (без фильтра)" })
+    );
+    selFilter.value = u.content_filter_mode || "inherit";
+    selFilter.addEventListener("change", async () => {
+      const ok = await patch(u, { content_filter_mode: selFilter.value });
+      if (!ok) {
+        selFilter.value = u.content_filter_mode || "inherit";
+        return;
+      }
+      u.content_filter_mode = selFilter.value;
+      toast("Настройка фильтра контента сохранена");
+    });
+    filterFieldNode = el("label", { class: "field" }, "Фильтр запрещённого контента", selFilter);
+  }
+
   const groupAccount = el(
     "section",
     { class: "user-group" },
-    el("div", { class: "user-group-title", text: "Аккаунт и API" }),
+    el("div", { class: "user-group-title", text: "Аккаунт, приватность и фильтр" }),
     el("label", { class: "field user-role-field" }, "Роль", role),
     swApi.node,
+    hideSwitchNode,
+    filterFieldNode,
     el(
       "div",
       { class: "user-actions" },
@@ -1048,6 +1126,24 @@ function openUserDetail(u) {
           if (r?.pw) patch(u, { password: r.pw });
         },
       }, icon("key", 14), "Пароль"),
+      el("button", {
+        class: "btn small ghost danger-text", type: "button",
+        onclick: async () => {
+          if (!(await ask({
+            title: `Очистить все данные ${u.username}?`,
+            text: "Удалятся все чаты, картинки, музыка, стемы и голоса этого пользователя с диска. Сама учётка сохранится.",
+            ok: "Очистить всё",
+            danger: true,
+          }))) return;
+          try {
+            await api(`/api/admin/users/${u.id}/data?scope=all`, { method: "DELETE" });
+            toast(`Все данные ${u.username} очищены`);
+            loadAdmin(me, !$("#lock-toggle").checked);
+          } catch (e) {
+            toast(e.message, true);
+          }
+        },
+      }, icon("trash", 14), "Очистить данные"),
       self ? null : (
         isBanned
           ? el("button", {
@@ -1139,6 +1235,42 @@ function switchInspTab(tab) {
   $("#insp-tab-images")?.setAttribute("aria-selected", String(inspTab === "images"));
   $("#insp-body")?.classList.toggle("hidden", inspTab !== "chats");
   $("#insp-images-panel")?.classList.toggle("hidden", inspTab !== "images");
+  const secBtn = $("#insp-clear-section");
+  const secLbl = secBtn?.querySelector("span:last-child");
+  if (secLbl) secLbl.textContent = inspTab === "images" ? "Удалить все картинки" : "Удалить все чаты";
+}
+
+async function clearInspScope(scope) {
+  if (!inspUser) return;
+  const titles = {
+    chats: `Удалить все чаты ${inspUser.username}?`,
+    images: `Удалить все картинки ${inspUser.username}?`,
+    all: `Удалить ВСЕ данные ${inspUser.username}?`,
+  };
+  const texts = {
+    chats: "Все чаты, сообщения и вложения из чатов этого пользователя будут удалены без возможности восстановления.",
+    images: "Все сгенерированные картинки этого пользователя будут удалены из галереи и с диска.",
+    all: "Удалятся все чаты, картинки, музыка, стемы и голоса этого пользователя. Сама учётка сохранится.",
+  };
+  if (!(await ask({ title: titles[scope] || titles.all, text: texts[scope] || texts.all, ok: "Удалить", danger: true }))) return;
+  try {
+    await api(`/api/admin/users/${inspUser.id}/data?scope=${encodeURIComponent(scope)}`, { method: "DELETE" });
+    if (scope === "chats" || scope === "all") {
+      inspChatId = null;
+      lastInspListKey = "";
+      lastInspThreadKey = "";
+      $("#insp-thread").replaceChildren(el("div", { class: "placeholder" }, icon("chat", 28), el("p", { text: "Чаты удалены." })));
+    }
+    if (scope === "images" || scope === "all") {
+      lastInspImagesKey = "";
+    }
+    toast("Удалено");
+    await refreshInspQuiet(false, false);
+    refreshAdminQuiet();
+    loadStorageInfo(false);
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 function renderInspImages(images, activeImg) {
@@ -1185,9 +1317,16 @@ function renderInspImages(images, activeImg) {
     }
   }
 
-  const imgKey = images.length ? images.map((r) => r.id).join("|") : "EMPTY";
+  const imgKey = inspAdminHidden ? "ADMIN_HIDDEN" : (images.length ? images.map((r) => r.id).join("|") : "EMPTY");
   if (imgKey === lastInspImagesKey) return;
   lastInspImagesKey = imgKey;
+
+  if (inspAdminHidden) {
+    grid.replaceChildren(
+      el("div", { class: "placeholder" }, icon("shield", 28), el("p", { text: "Вы скрыли контент этого пользователя в его настройках." }))
+    );
+    return;
+  }
 
   if (!images.length) {
     grid.replaceChildren(
@@ -1219,6 +1358,30 @@ function renderInspImages(images, activeImg) {
         rec.seed != null ? `seed ${rec.seed}` : "",
       ].filter(Boolean).join(" · ");
 
+      const delImgBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "btn small ghost danger-text",
+          onclick: async () => {
+            if (!inspUser) return;
+            if (!(await ask({ title: "Удалить картинку?", text: "Картинка будет удалена из галереи пользователя и с диска.", ok: "Удалить", danger: true }))) return;
+            try {
+              await api(`/api/admin/users/${inspUser.id}/images/${encodeURIComponent(rec.id)}`, { method: "DELETE" });
+              lastInspImagesKey = "";
+              toast("Картинка удалена");
+              await refreshInspQuiet(false, false);
+              refreshAdminQuiet();
+              loadStorageInfo(false);
+            } catch (e) {
+              toast(e.message, true);
+            }
+          },
+        },
+        icon("trash", 14),
+        "Удалить"
+      );
+
       return el(
         "div",
         { class: "insp-img-card" },
@@ -1237,7 +1400,8 @@ function renderInspImages(images, activeImg) {
                 rec.negative_prompt ? el("p", { class: "mono muted", text: `Негатив: ${rec.negative_prompt}` }) : null
               )
             )
-          : null
+          : null,
+        el("div", { class: "insp-img-actions" }, delImgBtn)
       );
     })
   );
@@ -1249,6 +1413,7 @@ async function openUserChats(user) {
   inspChats = [];
   inspImages = [];
   inspActiveImage = null;
+  inspAdminHidden = false;
   lastInspListKey = "";
   lastInspThreadKey = "";
   lastInspImagesKey = "";
@@ -1284,6 +1449,7 @@ async function refreshInspQuiet(manual = false, isInitial = false) {
       inspUser = { ...inspUser, ...data.user };
       updateInspHeader(inspUser);
     }
+    inspAdminHidden = Boolean(data.admin_hidden);
     inspChats = data.chats || [];
     inspImages = data.images || [];
     inspActiveImage = data.active_image || null;
@@ -1291,6 +1457,18 @@ async function refreshInspQuiet(manual = false, isInitial = false) {
     $("#insp-tab-images-count").textContent = String(inspImages.length);
     $("#insp-tab-images-dot")?.classList.toggle("hidden", !inspActiveImage);
     renderInspImages(inspImages, inspActiveImage);
+
+    if (inspAdminHidden) {
+      if (lastInspListKey !== "ADMIN_HIDDEN") {
+        lastInspListKey = "ADMIN_HIDDEN";
+        $("#insp-chat-list").replaceChildren(el("p", { class: "hint", text: "Контент скрыт вами в настройках пользователя." }));
+        $("#insp-thread").replaceChildren(
+          el("div", { class: "placeholder" }, icon("shield", 28), el("p", { text: "Вы скрыли просмотр чатов и генераций этого пользователя. Отключите «Скрыть чаты и генерации от меня» в его карточке, чтобы вернуть доступ." }))
+        );
+      }
+      if (manual) toast("Обновлено");
+      return;
+    }
 
     if (!inspChats.length) {
       if (lastInspListKey !== "EMPTY") {
@@ -1326,20 +1504,54 @@ function renderInspChatList(chats) {
   $("#insp-chat-list").replaceChildren(
     ...chats.map((c) =>
       el(
-        "button",
-        {
-          type: "button",
-          class: "insp-chat-btn",
-          "aria-current": c.id === inspChatId ? "page" : null,
-          onclick: () => loadInspChat(c.id, chats, { silent: false }),
-        },
+        "div",
+        { class: "insp-chat-row" },
         el(
-          "span",
-          { class: "insp-chat-head" },
-          c.generating ? el("i", { class: "chat-gen-dot", "aria-hidden": "true" }) : null,
-          el("strong", { text: c.title })
+          "button",
+          {
+            type: "button",
+            class: "insp-chat-btn",
+            "aria-current": c.id === inspChatId ? "page" : null,
+            onclick: () => loadInspChat(c.id, chats, { silent: false }),
+          },
+          el(
+            "span",
+            { class: "insp-chat-head" },
+            c.generating ? el("i", { class: "chat-gen-dot", "aria-hidden": "true" }) : null,
+            el("strong", { text: c.title })
+          ),
+          el("span", { text: `${c.msg_count} сообщ. · ${fmtDateTime(c.updated_at)}${c.generating ? " · печатает…" : ""}` })
         ),
-        el("span", { text: `${c.msg_count} сообщ. · ${fmtDateTime(c.updated_at)}${c.generating ? " · печатает…" : ""}` })
+        el(
+          "button",
+          {
+            type: "button",
+            class: "insp-chat-del",
+            title: "Удалить чат",
+            "aria-label": `Удалить чат ${c.title}`,
+            onclick: async (e) => {
+              e.stopPropagation();
+              if (!inspUser) return;
+              if (!(await ask({ title: `Удалить чат «${c.title}»?`, text: "Чат, его сообщения и вложения будут удалены навсегда.", ok: "Удалить", danger: true }))) return;
+              try {
+                await api(`/api/admin/users/${inspUser.id}/chats/${c.id}`, { method: "DELETE" });
+                if (inspChatId === c.id) {
+                  inspChatId = null;
+                  lastInspThreadKey = "";
+                  $("#insp-thread").replaceChildren(el("div", { class: "placeholder" }, icon("chat", 28), el("p", { text: "Чат удалён." })));
+                }
+                lastInspListKey = "";
+                toast("Чат удалён");
+                await refreshInspQuiet(false, false);
+                refreshAdminQuiet();
+                loadStorageInfo(false);
+              } catch (err) {
+                toast(err.message, true);
+              }
+            },
+          },
+          icon("trash", 14)
+        )
       )
     )
   );
@@ -1367,7 +1579,36 @@ function buildInspMsgNode(m, username, isLive = false) {
       el("strong", { text: isUser ? username : asstLabel }),
       isLive
         ? el("span", { class: "insp-live-badge" }, el("i", { class: "chat-gen-dot", "aria-hidden": "true" }), el("span", { text: m.thinking ? "Думает сейчас…" : "Печатает сейчас…" }))
-        : el("span", { text: fmtDateTime(m.created_at) })
+        : el(
+            "span",
+            { class: "insp-msg-meta-right" },
+            el("span", { text: fmtDateTime(m.created_at) }),
+            m.id
+              ? el(
+                  "button",
+                  {
+                    type: "button",
+                    class: "insp-msg-del",
+                    title: "Удалить сообщение",
+                    "aria-label": "Удалить сообщение",
+                    onclick: async () => {
+                      if (!inspChatId) return;
+                      if (!(await ask({ title: "Удалить сообщение?", text: "Сообщение и его вложения будут удалены из чата.", ok: "Удалить", danger: true }))) return;
+                      try {
+                        await api(`/api/admin/chats/${inspChatId}/messages/${m.id}`, { method: "DELETE" });
+                        lastInspThreadKey = "";
+                        lastInspListKey = "";
+                        toast("Сообщение удалено");
+                        await refreshInspQuiet(false, false);
+                      } catch (err) {
+                        toast(err.message, true);
+                      }
+                    },
+                  },
+                  icon("trash", 13)
+                )
+              : null
+          )
     )
   );
   if (m.attachments?.length) {
@@ -1478,5 +1719,85 @@ async function addUser() {
     loadAdmin(me, !$("#lock-toggle").checked);
   } catch (e) {
     toast(e.message, true);
+  }
+}
+
+async function loadContentFilter() {
+  try {
+    const cfg = await api("/api/admin/content-filter");
+    const cb = $("#content-filter-global");
+    const ta = $("#content-filter-rules");
+    if (cb) cb.checked = Boolean(cfg.global_enabled);
+    if (ta && document.activeElement !== ta) ta.value = cfg.rules || "";
+  } catch {}
+}
+
+const PURGE_META = [
+  { id: "chats", title: "Чаты и сообщения", sub: (s) => `${s.chats?.count || 0} чатов · ${s.chats?.messages || 0} сообщ.` },
+  { id: "images", title: "Сгенерированные картинки", sub: (s) => `${s.images?.count || 0} шт. (галереи и файлы)` },
+  { id: "music", title: "Сгенерированная музыка", sub: (s) => `${s.music?.count || 0} треков · ${s.music?.mb || 0} МБ` },
+  { id: "stems", title: "Разобранные стемы", sub: (s) => `${s.stems?.count || 0} разборов · ${s.stems?.mb || 0} МБ` },
+  { id: "voice_clone", title: "Клоны голоса и озвучки", sub: (s) => `${s.voice_clone?.count || 0} записей · ${s.voice_clone?.mb || 0} МБ` },
+  { id: "uploads", title: "Загруженные файлы", sub: (s) => `${s.uploads?.count || 0} файлов · ${s.uploads?.mb || 0} МБ` },
+  { id: "logs", title: "Логи API и счётчики", sub: (s) => `${s.logs?.count || 0} записей · ${s.logs?.mb || 0} МБ` },
+];
+
+async function loadStorageInfo(showToast = false) {
+  const grid = $("#purge-cats-grid");
+  if (!grid) return;
+  try {
+    const s = await api("/api/admin/storage");
+    const tag = $("#storage-total-tag");
+    if (tag) tag.textContent = `${s.total_disk_mb ?? 0} МБ (БД ${s.db_mb ?? 0} МБ)`;
+    const prevChecked = new Set(
+      [...grid.querySelectorAll('input[type="checkbox"]:checked')].map((c) => c.value)
+    );
+    grid.replaceChildren(
+      ...PURGE_META.map((cat) => {
+        const cb = el("input", {
+          type: "checkbox",
+          value: cat.id,
+          checked: prevChecked.has(cat.id),
+        });
+        return el(
+          "label",
+          { class: "purge-item" },
+          cb,
+          el(
+            "span",
+            { class: "purge-item-meta" },
+            el("strong", { text: cat.title }),
+            el("span", { text: cat.sub(s) })
+          )
+        );
+      })
+    );
+    if (showToast) toast("Статистика обновлена");
+  } catch (e) {
+    if (showToast) toast(e.message, true);
+  }
+}
+
+async function runStoragePurge() {
+  const picked = [...document.querySelectorAll('#purge-cats-grid input[type="checkbox"]:checked')].map((c) => c.value);
+  if (!picked.length) return toast("Выбери хотя бы одну категорию для очистки");
+  const names = picked.map((id) => PURGE_META.find((m) => m.id === id)?.title || id).join(", ");
+  if (!(await ask({
+    title: "Очистить выбранные данные?",
+    text: `Будут безвозвратно удалены с диска и из БД: ${names}. Учётные записи пользователей останутся нетронутыми.`,
+    ok: "Очистить",
+    danger: true,
+  }))) return;
+  const btn = $("#btn-purge-run");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/admin/purge", { method: "POST", body: { categories: picked } });
+    toast(`Очищено (освобождено ~${res.freed_mb || 0} МБ)`);
+    await loadStorageInfo(false);
+    refreshAdminQuiet();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
