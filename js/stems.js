@@ -5,6 +5,7 @@ import { $, $$, el, icon, toast, copyText, fmtDateTime, ask } from "./ui.js";
 const ST = {
   mode: localStorage.getItem("nh_stems_mode") || "4stems",
   fmt: localStorage.getItem("nh_stems_fmt") || "wav24",
+  sepEngine: localStorage.getItem("nh_stems_engine") || "roformer",
   engine: null,
   history: [],
   activeId: null,
@@ -71,9 +72,17 @@ export function initStems() {
     if (f) startSeparate(f);
   });
 
+  syncSeg("#stems-engine", ST.sepEngine);
   syncSeg("#stems-mode", ST.mode);
   syncSeg("#stems-fmt", ST.fmt);
 
+  for (const b of $$("#stems-engine button")) {
+    b.addEventListener("click", () => {
+      ST.sepEngine = b.dataset.val;
+      localStorage.setItem("nh_stems_engine", ST.sepEngine);
+      syncSeg("#stems-engine", ST.sepEngine);
+    });
+  }
   for (const b of $$("#stems-mode button")) {
     b.addEventListener("click", () => {
       ST.mode = b.dataset.val;
@@ -198,6 +207,7 @@ async function startSeparate(file) {
   fd.append("file", file, file.name);
   fd.append("mode", ST.mode);
   fd.append("fmt", ST.fmt);
+  fd.append("engine", ST.sepEngine);
 
   let ok = false;
   try {

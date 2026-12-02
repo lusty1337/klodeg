@@ -18,6 +18,7 @@ let profileBusy = false;
 let lastUsersKey = "";
 let lastPendingKey = "";
 let userRefs = new Map();
+let imageModelCatalog = [];
 let detailUserId = null;
 let detailRefs = null;
 let inspUser = null;
@@ -217,7 +218,11 @@ export async function loadAdmin(currentUser, aiLocked) {
   });
   startAdminPoll();
   try {
-    const users = await api("/api/admin/users");
+    const [users, imgModels] = await Promise.all([
+      api("/api/admin/users"),
+      api("/api/admin/image-models").catch(() => imageModelCatalog),
+    ]);
+    if (Array.isArray(imgModels)) imageModelCatalog = imgModels;
     renderPendingUsers(users, true);
     renderAppeals(users);
     syncUsers(users, true);
@@ -491,6 +496,53 @@ function userStatusMeta(u) {
   return BAN_META.active;
 }
 
+function effectiveAllowedModels(u) {
+  if (Array.isArray(u.allowed_image_models)) return new Set(u.allowed_image_models);
+  return new Set(imageModelCatalog.filter((m) => !m.admin_only_default).map((m) => m.filename));
+}
+
+function buildModelPermsBox(u, { livePatch = false, disabled = false } = {}) {
+  if (!imageModelCatalog.length) return { node: null, getSelected: () => null, setDisabled: () => {} };
+  const admin = u.role === "admin";
+  const curSet = admin ? new Set(imageModelCatalog.map((m) => m.filename)) : effectiveAllowedModels(u);
+  const boxes = [];
+  const list = el("div", { class: "model-perm-grid" });
+  for (const m of imageModelCatalog) {
+    const cb = el("input", {
+      type: "checkbox",
+      checked: admin || curSet.has(m.filename),
+      disabled: admin || disabled,
+    });
+    cb.dataset.modelId = m.filename;
+    if (livePatch && !admin) {
+      cb.addEventListener("change", async () => {
+        const chosen = boxes.filter((b) => b.checked).map((b) => b.dataset.modelId);
+        const ok = await patch(u, { allowed_image_models: chosen });
+        if (!ok) cb.checked = !cb.checked;
+        else u.allowed_image_models = chosen;
+      });
+    }
+    boxes.push(cb);
+    const shortName = m.guest_label || m.label;
+    const tag = m.engine === "sdcpp" ? (m.installed ? " · sd.cpp" : " · качается") : "";
+    list.append(el("label", { class: "switch compact", title: m.label }, cb, el("span"), `${shortName}${tag}`));
+  }
+  const wrap = el(
+    "div",
+    { class: "model-perms-wrap" },
+    el("div", { class: "model-perms-label", text: "Доступные модели генерации" }),
+    list
+  );
+  return {
+    node: wrap,
+    getSelected: () => boxes.filter((b) => b.checked).map((b) => b.dataset.modelId),
+    setDisabled: (off) => {
+      if (admin) return;
+      for (const b of boxes) b.disabled = Boolean(off);
+    },
+  };
+}
+
 function renderPendingUsers(users, force = false) {
   const pending = users.filter((u) => u.role !== "admin" && u.approval_status === "pending");
   const card = $("#pending-users-card");
@@ -513,14 +565,18 @@ function renderPendingUsers(users, force = false) {
       const cbVoice = el("input", { type: "checkbox", checked: false });
       const cbYolo = el("input", { type: "checkbox", checked: false });
       const cbStems = el("input", { type: "checkbox", checked: false });
+      const cbMusic = el("input", { type: "checkbox", checked: false });
+      const cbVoiceClone = el("input", { type: "checkbox", checked: false });
       const cbApi = el("input", { type: "checkbox", checked: false });
       const inLim5 = el("input", { type: "number", min: "0", step: "1000", placeholder: "без лимита", value: u.limit_5h ?? "" });
       const inLimW = el("input", { type: "number", min: "0", step: "1000", placeholder: "без лимита", value: u.limit_week ?? "" });
       const inLimImg = el("input", { type: "number", min: "0", step: "1", placeholder: "без лимита", value: u.limit_images_5h ?? "" });
+      const modelPerms = buildModelPermsBox(u, { livePatch: false, disabled: !cbImg.checked });
 
       cbImg.addEventListener("change", () => {
         cbImgHq.disabled = !cbImg.checked;
         if (!cbImg.checked) cbImgHq.checked = false;
+        modelPerms.setDisabled(!cbImg.checked);
       });
 
       const approveBtn = el("button", {
@@ -540,7 +596,10 @@ function renderPendingUsers(users, force = false) {
                 perm_voice: cbVoice.checked,
                 perm_yolo: cbYolo.checked,
                 perm_stems: cbStems.checked,
+                perm_music: cbMusic.checked,
+                perm_voice_clone: cbVoiceClone.checked,
                 perm_api: cbApi.checked,
+                allowed_image_models: cbImg.checked ? modelPerms.getSelected() : null,
                 limit_5h: inLim5.value.trim() === "" ? null : Number(inLim5.value),
                 limit_week: inLimW.value.trim() === "" ? null : Number(inLimW.value),
                 limit_images_5h: inLimImg.value.trim() === "" ? null : Number(inLimImg.value),
@@ -617,6 +676,7 @@ function renderPendingUsers(users, force = false) {
               el("label", { class: "switch" }, cbImg, el("span"), "Генерация картинок"),
               el("label", { class: "switch" }, cbImgHq, el("span"), "Детальная генерация")
             ),
+            modelPerms.node,
             el("label", { class: "field" }, "Картинок за 5 ч", inLimImg)
           )
         ),
@@ -630,6 +690,8 @@ function renderPendingUsers(users, force = false) {
             el("label", { class: "switch" }, cbVoice, el("span"), "Звонок"),
             el("label", { class: "switch" }, cbYolo, el("span"), "Зрение"),
             el("label", { class: "switch" }, cbStems, el("span"), "Стемы"),
+            el("label", { class: "switch" }, cbMusic, el("span"), "Музыка"),
+            el("label", { class: "switch" }, cbVoiceClone, el("span"), "Клон голоса"),
             el("label", { class: "switch" }, cbApi, el("span"), "Доступ к API")
           )
         ),
@@ -911,15 +973,17 @@ function openUserDetail(u) {
     )
   );
 
-  // Группа 2: Картинки (генерация + детальный режим + лимит картинок рядом)
+  // Группа 2: Картинки (генерация + детальный режим + доступ к конкретным моделям + лимит картинок рядом)
   const swImgHq = permSwitch(u, "image_hq", "Детальная генерация");
   if (!isAdminUser && !u.perms?.image) {
     swImgHq.input.disabled = true;
   }
+  const modelPerms = buildModelPermsBox(u, { livePatch: true, disabled: !isAdminUser && !u.perms?.image });
   const swImg = permSwitch(u, "image", "Генерация картинок", {
     onChanged: async (enabled) => {
       if (!isAdminUser) {
         swImgHq.input.disabled = !enabled;
+        modelPerms.setDisabled(!enabled);
         if (!enabled && swImgHq.input.checked) {
           swImgHq.input.checked = false;
           await patch(u, { perm_image_hq: false });
@@ -934,6 +998,7 @@ function openUserDetail(u) {
     el("div", { class: "user-group-title", text: "Картинки" }),
     el("div", { class: "user-group-switches" }, swImg.node, swImgHq.node),
     el("p", { class: "hint", text: "Если детальная генерация выключена — пользователю доступен только быстрый режим (до 20 шагов, компактный размер, без второго прохода)." }),
+    modelPerms.node,
     el("div", { class: "user-usage-bar" }, uImgEl),
     limitField(u, "limit_images_5h", "Картинок за 5 ч", 1)
   );
@@ -942,11 +1007,13 @@ function openUserDetail(u) {
   const swVoice = permSwitch(u, "voice", "Звонок");
   const swYolo = permSwitch(u, "yolo", "Зрение");
   const swStems = permSwitch(u, "stems", "Стемы");
+  const swMusic = permSwitch(u, "music", "Музыка");
+  const swVoiceClone = permSwitch(u, "voice_clone", "Клон голоса");
   const groupExtra = el(
     "section",
     { class: "user-group" },
     el("div", { class: "user-group-title", text: "Дополнительные режимы" }),
-    el("div", { class: "user-group-switches" }, swVoice.node, swYolo.node, swStems.node)
+    el("div", { class: "user-group-switches" }, swVoice.node, swYolo.node, swStems.node, swMusic.node, swVoiceClone.node)
   );
 
   // Группа 4: Аккаунт и API

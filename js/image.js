@@ -4,6 +4,7 @@ import { $, $$, el, icon, setIcon, toast, lightbox, copyText, copyImage, openIma
 
 let checkpoints = [];
 let gallery = [];
+let refPhotos = []; // [{id, name, url}] для I2I / Qwen-Image-Edit (до 2 фото)
 let myUserId = null;
 let isAdmin = false;
 let canDetailedImage = false;
@@ -47,8 +48,36 @@ export function initImage(opts) {
   $("#img-request").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("#img-form").requestSubmit();
   });
-  $("#img-model").addEventListener("change", applyDefaults);
+  $("#img-model").addEventListener("change", () => {
+    applyDefaults();
+    syncRefControls();
+  });
   $("#img-detailed")?.addEventListener("change", () => syncImageModeUi({ preserveValues: false }));
+  $("#btn-img-add-ref")?.addEventListener("click", () => $("#img-ref-file")?.click());
+  $("#img-ref-file")?.addEventListener("change", async (e) => {
+    const flist = [...(e.target.files || [])];
+    e.target.value = "";
+    for (const f of flist) {
+      if (refPhotos.length >= 2) {
+        toast("Максимум 2 фото-референса");
+        break;
+      }
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        const att = await api("/api/upload", { method: "POST", body: fd });
+        if (att.kind !== "image") {
+          toast("Для референса подходят только изображения", true);
+          continue;
+        }
+        const url = await fileUrl(att.id, "?thumb=1");
+        refPhotos.push({ id: att.id, name: att.name, url });
+      } catch (err) {
+        toast(err.message || "Не удалось загрузить фото", true);
+      }
+    }
+    renderRefPhotos();
+  });
   for (const b of $$("#img-ratio button")) b.addEventListener("click", () => setSize(...b.dataset.size.split("x").map(Number)));
   for (const id of ["#img-width", "#img-height"]) $(id).addEventListener("change", () => {
     if (!isDetailedActive()) {
@@ -183,6 +212,43 @@ function syncImageModeUi({ preserveValues = false } = {}) {
   syncRatio();
 }
 
+function renderRefPhotos() {
+  const list = $("#img-ref-list");
+  if (!list) return;
+  if (!refPhotos.length) {
+    list.replaceChildren();
+    return;
+  }
+  list.replaceChildren(
+    ...refPhotos.map((rf, idx) =>
+      el(
+        "div",
+        { class: "img-ref-thumb" },
+        el("img", { src: rf.url, alt: rf.name }),
+        el("button", {
+          type: "button",
+          class: "img-ref-del",
+          title: "Убрать референс",
+          onclick: () => {
+            refPhotos.splice(idx, 1);
+            renderRefPhotos();
+          },
+        }, icon("close", 12))
+      )
+    )
+  );
+}
+
+function syncRefControls() {
+  const ck = checkpoints.find((c) => c.filename === $("#img-model").value);
+  const canI2I = Boolean(ck && (ck.supports_img2img || ck.supports_ref_edit));
+  const canWebRef = Boolean(ck && ck.supports_web_ref);
+  $("#img-refs-block")?.classList.toggle("hidden", !canI2I && !canWebRef);
+  $("#img-web-ref-wrap")?.classList.toggle("hidden", !canWebRef);
+  $("#img-strength-field")?.classList.toggle("hidden", !canI2I || Boolean(ck?.supports_ref_edit));
+  if (!canWebRef && $("#img-web-ref")) $("#img-web-ref").checked = false;
+}
+
 function setSize(w, h) {
   $("#img-width").value = w;
   $("#img-height").value = h;
@@ -305,6 +371,8 @@ export async function loadImageMode() {
       syncImageModeUi({ preserveValues: false });
       applyDefaults();
     }
+    syncRefControls();
+    renderRefPhotos();
     const formHint = $("#img-form-hint");
     if (formHint) {
       formHint.textContent = isAdmin
@@ -616,6 +684,9 @@ async function start() {
     clip_skip: 2,
     seed: seedRaw === "" ? -1 : Number(seedRaw),
     adetailer: detailed ? Boolean($("#img-adetailer").checked) : false,
+    ref_attachments: refPhotos.map((r) => r.id),
+    web_ref: Boolean($("#img-web-ref")?.checked),
+    strength: Number($("#img-strength")?.value) || 0.65,
     client_job_id: genJobId(),
   };
 

@@ -11,8 +11,10 @@ import { initVoice, loadVoiceMode, stopCall } from "./voice.js";
 import { initAgents, loadAgentsMode, stopArena } from "./agents.js";
 import { initYolo, stopYolo } from "./yolo.js";
 import { initStems, loadStemsMode } from "./stems.js";
+import { initMusic, loadMusicMode } from "./music.js";
+import { initVoiceClone, loadVoiceCloneMode } from "./voice_clone.js";
 
-const TITLES = { chat: "Чат", image: "Картинки", voice: "Звонок", agents: "Агенты", yolo: "Зрение", stems: "Стемы", admin: "Админка" };
+const TITLES = { chat: "Чат", image: "Картинки", voice: "Звонок", agents: "Агенты", yolo: "Зрение", stems: "Стемы", music: "Музыка", voice_clone: "Клон голоса", admin: "Админка" };
 const state = { user: null, aiLocked: false, setupMode: false, authMode: "login", mode: null, status: null, usage: null, statusTimer: 0 };
 
 const FAVICON_NH =
@@ -464,8 +466,8 @@ async function enterApp() {
   $$("[data-admin]").forEach((b) => b.classList.toggle("hidden", !isAdmin));
   syncApiTabVisibility();
 
-  // в режиме Claude скрываем панель режимов NeuroHub, если у гостя нет спец-доступов (картинки/звонок/зрение/стемы)
-  const hasExtraModes = isAdmin || state.user.perms.image || state.user.perms.voice || state.user.perms.yolo || state.user.perms.stems;
+  // в режиме Claude скрываем панель режимов NeuroHub, если у гостя нет спец-доступов
+  const hasExtraModes = isAdmin || state.user.perms.image || state.user.perms.voice || state.user.perms.yolo || state.user.perms.stems || state.user.perms.music || state.user.perms.voice_clone;
   $("#modes-nav").classList.toggle("hidden", !hasExtraModes);
 
   const activeModel = getSelectedModel();
@@ -529,6 +531,8 @@ export function setMode(mode) {
   else if (mode === "voice") loadVoiceMode();
   else if (mode === "agents") loadAgentsMode(state.user);
   else if (mode === "stems") loadStemsMode();
+  else if (mode === "music") loadMusicMode();
+  else if (mode === "voice_clone") loadVoiceCloneMode();
 }
 
 $$(".mode-btn").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
@@ -783,7 +787,9 @@ const STATE_TEXT = {
   ready: ["on", "Модель готова"],
   loading: ["warn", "Модель загружается…"],
   paused: ["warn", "Видеокарта занята картинкой"],
-  paused_demucs: ["warn", "Видеокарта занята Demucs"],
+  paused_demucs: ["warn", "Видеокарта занята стемами"],
+  paused_music: ["warn", "Видеокарта занята музыкой"],
+  paused_tts: ["warn", "Видеокарта занята озвучкой"],
   offline_managed: ["", "Модель спит"],
   offline: ["off", "Сервер модели выключен"],
 };
@@ -792,7 +798,9 @@ const INPUT_HINT = {
   ready: "Чем могу помочь сегодня?",
   loading: "Модель загружается, можно писать…",
   paused: "Сервер занят, напишите чуть позже…",
-  paused_demucs: "Видеокарта занята разбором аудио (Demucs)…",
+  paused_demucs: "Видеокарта занята разбором аудио (Стемы)…",
+  paused_music: "Видеокарта занята генерацией музыки…",
+  paused_tts: "Видеокарта занята клонированием голоса…",
   offline_managed: "Напишите сообщение — модель проснётся сама…",
   offline: "Сервер модели выключен…",
 };
@@ -810,8 +818,12 @@ function paintModelLabels() {
   const s = state.status;
   if (!s) return;
   let key = s.llm_state;
-  if (s.llm_paused) key = s.llm_pause_reason === "demucs" ? "paused_demucs" : "paused";
-  else if (key === "offline" && s.llm_managed) key = "offline_managed";
+  if (s.llm_paused) {
+    if (s.llm_pause_reason === "demucs") key = "paused_demucs";
+    else if (s.llm_pause_reason === "music") key = "paused_music";
+    else if (s.llm_pause_reason === "tts") key = "paused_tts";
+    else key = "paused";
+  } else if (key === "offline" && s.llm_managed) key = "offline_managed";
   const [cls, rawText] = STATE_TEXT[key] || STATE_TEXT.offline;
   const isClaude = document.documentElement.dataset.brand === "claude";
   const text = isClaude && key === "paused" ? "Серверы заняты" : rawText;
@@ -851,6 +863,8 @@ async function refreshStatus() {
     isLoading = key === "loading";
     const prevApproval = state.user?.approval_status || "approved";
     const prevCanImage = Boolean(state.user?.perms?.image);
+    const prevCanMusic = Boolean(state.user?.perms?.music);
+    const prevCanTts = Boolean(state.user?.perms?.voice_clone);
     paintModelLabels();
     updateLock(s.ai_locked, s.user_ai_disabled, s.user_approval_status || prevApproval);
     if (typeof s.user_can_think === "boolean") {
@@ -860,10 +874,14 @@ async function refreshStatus() {
     if (typeof s.user_can_image_hq === "boolean" && state.user?.perms) {
       state.user.perms.image_hq = s.user_can_image_hq;
     }
-    // если модератор одобрил заявку или выдал/забрал доступ к картинкам — сразу обновляем режимы без F5
+    // если модератор одобрил заявку или изменил доступ к режимам — сразу обновляем интерфейс без F5
     const approvalChanged = state.user && s.user_approval_status && s.user_approval_status !== prevApproval;
-    const imgPermChanged = state.user && typeof s.user_can_image === "boolean" && s.user_can_image !== prevCanImage;
-    if (approvalChanged || imgPermChanged) {
+    const permChanged = state.user && (
+      (typeof s.user_can_image === "boolean" && s.user_can_image !== prevCanImage) ||
+      (typeof s.user_can_music === "boolean" && s.user_can_music !== prevCanMusic) ||
+      (typeof s.user_can_voice_clone === "boolean" && s.user_can_voice_clone !== prevCanTts)
+    );
+    if (approvalChanged || permChanged) {
       await enterApp();
       return;
     }
@@ -1164,6 +1182,8 @@ initVoice({ onUsage: updateUsage });
 initAgents();
 initYolo();
 initStems();
+initMusic();
+initVoiceClone();
 
 // ответы заглушек туннеля (530 - туннель мёртв, 502-504, 404 от статического хостинга) - это "сервера нет", а не ошибка входа
 const OFFLINE_HTTP = new Set([404, 502, 503, 504, 530]);

@@ -1590,6 +1590,49 @@ dialog.sheet.user-detail-sheet { width: min(620px, 94vw); }
 .user-group .hint { margin: 0; font-size: 12px; line-height: 1.4; }
 .user-group .user-usage-bar { margin: 0; }
 
+/* Фото-референсы I2I, веб-референс, права по моделям и новые аудиорежимы */
+.img-refs-block {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px; border-radius: var(--r-m);
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.img-refs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 500; }
+.img-ref-list { display: flex; gap: 8px; flex-wrap: wrap; }
+.img-ref-list:empty { display: none; }
+.img-ref-thumb { position: relative; width: 72px; height: 72px; border-radius: var(--r-s); overflow: hidden; border: 1px solid var(--border); }
+.img-ref-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.img-ref-del {
+  position: absolute; top: 3px; right: 3px; width: 22px; height: 22px;
+  border-radius: var(--r-full); border: 0; background: rgba(0, 0, 0, .68); color: #fff;
+  display: inline-grid; place-items: center; cursor: pointer;
+}
+.img-web-ref-wrap { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid var(--border); }
+.img-web-ref-wrap .hint { margin: 0; font-size: 12px; line-height: 1.4; }
+
+.model-perms-wrap { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; border-top: 1px dashed var(--border); }
+.model-perms-label { font-size: 12px; color: var(--text-2); font-weight: 500; }
+.model-perm-grid { display: flex; flex-direction: column; gap: 6px; }
+.switch.compact { font-size: 13px; }
+
+.audio-gen-form { display: flex; flex-direction: column; gap: 12px; }
+.audio-history-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.audio-hist-item {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px; border-radius: var(--r-m);
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.audio-hist-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.audio-hist-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.audio-hist-meta strong { font-size: 14px; line-height: 1.35; }
+.audio-player { width: 100%; height: 38px; }
+.tts-voices-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.tts-voice-chip {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border-radius: var(--r-m);
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.tts-voice-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+
 /* ================= наведение - только для мыши ================= */
 @media (hover: hover) {
   .user-row:hover { background-color: var(--surface-2); border-color: var(--border-2, var(--border)); }

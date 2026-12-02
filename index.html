@@ -194,6 +194,8 @@
         <button class="mode-btn" data-mode="agents" data-admin><span data-icon="users" data-size="20"></span><span>Агенты</span></button>
         <button class="mode-btn" data-mode="yolo" data-perm="yolo"><span data-icon="eye" data-size="20"></span><span>Зрение</span></button>
         <button class="mode-btn" data-mode="stems" data-perm="stems"><span data-icon="music" data-size="20"></span><span>Стемы</span></button>
+        <button class="mode-btn" data-mode="music" data-perm="music"><span data-icon="disc" data-size="20"></span><span>Музыка</span></button>
+        <button class="mode-btn" data-mode="voice_clone" data-perm="voice_clone"><span data-icon="mic" data-size="20"></span><span>Клон голоса</span></button>
         <button class="mode-btn" data-mode="admin" data-admin><span data-icon="shield" data-size="20"></span><span>Админка</span><span class="nav-badge hidden" id="admin-appeals-badge">0</span></button>
       </nav>
 
@@ -386,6 +388,22 @@
                 <select id="img-model"></select>
               </label>
 
+              <div class="img-refs-block hidden" id="img-refs-block">
+                <div class="img-refs-head">
+                  <span>Фото-референсы <span class="muted">· I2I (до 2 фото)</span></span>
+                  <button type="button" class="btn small" id="btn-img-add-ref"><span data-icon="paperclip" data-size="14"></span>Добавить фото</button>
+                  <input type="file" id="img-ref-file" accept="image/*" multiple hidden>
+                </div>
+                <div class="img-ref-list" id="img-ref-list"></div>
+                <div class="img-web-ref-wrap hidden" id="img-web-ref-wrap">
+                  <label class="switch">
+                    <input type="checkbox" id="img-web-ref">
+                    <span></span>Найти референс в интернете
+                  </label>
+                  <p class="hint">Если персонаж/человек не загружен вручную (например, герой из Доты) — ИИ найдёт его фото в сети и сгенерирует по нему.</p>
+                </div>
+              </div>
+
               <div class="field">Формат
                 <div class="segmented" id="img-ratio" role="radiogroup" aria-label="Формат">
                   <button type="button" data-size="640x960" aria-pressed="true"><i class="ratio r-portrait"></i>Портрет</button>
@@ -422,6 +440,7 @@
                     </label>
                   </div>
                   <label class="field"><span>Seed <span class="muted">· пусто = случайный</span></span><input id="img-seed" type="number" inputmode="numeric" placeholder="-1"></label>
+                  <label class="field hidden" id="img-strength-field"><span>Сила I2I <span class="muted">· 0.1–1.0 (для референса)</span></span><input id="img-strength" type="number" inputmode="decimal" step="0.05" min="0.1" max="1.0" value="0.65"></label>
                   <label class="switch" id="img-adetailer-label"><input type="checkbox" id="img-adetailer"><span></span>ADetailer: исправлять лица</label>
                   <label class="switch" data-admin><input type="checkbox" id="img-direct"><span></span>Мой промпт как есть, без ИИ</label>
                   <label class="field" data-admin><span>Негативный промпт <span class="muted">· для прямого режима</span></span>
@@ -583,7 +602,7 @@
           <div class="card stems-engine-card">
             <div class="card-head">
               <div>
-                <h2>Demucs · HTDemucs-ft</h2>
+                <h2 id="stems-engine-title">Стемы · BS-RoFormer + HTDemucs</h2>
                 <p class="hint" id="stems-engine-sub">Выгрузит языковую модель и загрузится в видеопамять RTX 2060</p>
               </div>
               <span class="status-tag" id="stems-engine-state">Выгружен</span>
@@ -604,6 +623,13 @@
             </div>
 
             <div class="stems-options">
+              <div class="stems-opt-group">
+                <span class="stems-opt-label">Модель</span>
+                <div class="segmented" id="stems-engine" role="group" aria-label="Движок разделения">
+                  <button type="button" data-val="roformer" aria-pressed="true">BS-RoFormer Pro</button>
+                  <button type="button" data-val="demucs" aria-pressed="false">HTDemucs</button>
+                </div>
+              </div>
               <div class="stems-opt-group">
                 <span class="stems-opt-label">Дорожки</span>
                 <div class="segmented" id="stems-mode" role="group" aria-label="Режим разделения">
@@ -636,6 +662,142 @@
               <span class="hint" id="stems-history-count"></span>
             </div>
             <div class="stems-history-list" id="stems-history-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Музыка (ACE-Step 1.5) ===== -->
+      <section class="view view-music hidden" data-view="music">
+        <div class="page stems-page">
+          <div class="card stems-engine-card">
+            <div class="card-head">
+              <div>
+                <h2>ACE-Step 1.5 Turbo · Генерация музыки</h2>
+                <p class="hint" id="music-engine-sub">Локальная генерация треков с вокалом и инструменталом (MIT, CPU offload под 6 ГБ VRAM)</p>
+              </div>
+              <span class="status-tag" id="music-engine-state">Выгружен</span>
+            </div>
+            <div class="btn-row stems-engine-btns">
+              <button class="btn primary" type="button" id="btn-music-load"><span data-icon="play" data-size="16"></span>Загрузить</button>
+              <button class="btn" type="button" id="btn-music-unload" disabled><span data-icon="power" data-size="16"></span>Выгрузить</button>
+              <button class="btn ghost" type="button" id="btn-music-return-llm" disabled><span data-icon="refresh" data-size="16"></span>Выгрузить и вернуть чат</button>
+            </div>
+          </div>
+
+          <form class="card audio-gen-form" id="music-form">
+            <label class="field">Стиль, жанр и настроение
+              <textarea id="music-caption" rows="2" required placeholder="тёмный трэп с глубоким 808 басом, атмосферные синтезаторы, меланхоличный мужской вокал, 138 BPM…"></textarea>
+            </label>
+            <label class="switch"><input type="checkbox" id="music-instrumental"><span></span>Только инструментал (без вокала)</label>
+            <label class="field" id="music-lyrics-field">Текст песни <span class="muted">· можно теги [verse], [chorus]</span>
+              <textarea id="music-lyrics" rows="5" placeholder="[verse]&#10;Ночной город светит неоном в окне…&#10;&#10;[chorus]&#10;Мы летим сквозь тишину…"></textarea>
+            </label>
+            <div class="grid-2">
+              <label class="field">Длительность (сек)
+                <select id="music-duration">
+                  <option value="30">30 сек</option>
+                  <option value="60" selected>60 сек</option>
+                  <option value="90">90 сек</option>
+                  <option value="120">2 мин</option>
+                  <option value="180">3 мин</option>
+                </select>
+              </label>
+              <label class="field">Язык вокала
+                <select id="music-lang">
+                  <option value="ru" selected>Русский</option>
+                  <option value="en">English</option>
+                  <option value="auto">Авто</option>
+                </select>
+              </label>
+              <label class="field">BPM <span class="muted">· авто если пусто</span>
+                <input id="music-bpm" type="number" inputmode="numeric" min="40" max="240" placeholder="авто">
+              </label>
+              <label class="field">Тональность <span class="muted">· например Am</span>
+                <input id="music-key" type="text" maxlength="24" placeholder="авто">
+              </label>
+            </div>
+            <button type="submit" class="btn primary block" id="btn-music-gen"><span data-icon="disc" data-size="16"></span>Сгенерировать трек</button>
+            <div class="progress-box hidden" id="music-progress-box">
+              <div class="progress"><div id="music-progress-bar"></div></div>
+              <p class="hint" id="music-progress-text"></p>
+            </div>
+          </form>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Мои треки</h2>
+              <span class="hint" id="music-history-count"></span>
+            </div>
+            <div class="audio-history-list" id="music-history-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Клон голоса (Qwen3-TTS 1.7B) ===== -->
+      <section class="view view-voice_clone hidden" data-view="voice_clone">
+        <div class="page stems-page">
+          <div class="card stems-engine-card">
+            <div class="card-head">
+              <div>
+                <h2>Qwen3-TTS 1.7B · Клонирование голоса</h2>
+                <p class="hint" id="tts-engine-sub">Клонирование любого голоса по образцу 3–15 сек (русский и английский, float16 CUDA)</p>
+              </div>
+              <span class="status-tag" id="tts-engine-state">Выгружен</span>
+            </div>
+            <div class="btn-row stems-engine-btns">
+              <button class="btn primary" type="button" id="btn-tts-load"><span data-icon="play" data-size="16"></span>Загрузить</button>
+              <button class="btn" type="button" id="btn-tts-unload" disabled><span data-icon="power" data-size="16"></span>Выгрузить</button>
+              <button class="btn ghost" type="button" id="btn-tts-return-llm" disabled><span data-icon="refresh" data-size="16"></span>Выгрузить и вернуть чат</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Образцы голосов</h2>
+                <p class="hint">Загрузи голосовое (MP3, WAV, OGG, M4A, WebM, 3–20 сек) — текст распознается автоматически для точного клона.</p>
+              </div>
+            </div>
+            <form id="tts-voice-form" class="audio-gen-form">
+              <div class="grid-2">
+                <label class="field">Название голоса<input id="tts-voice-name" type="text" maxlength="48" placeholder="Например: Голос друга"></label>
+                <label class="field">Аудиофайл образца<input id="tts-voice-file" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.webm,.flac" required></label>
+              </div>
+              <label class="field">Текст из образца <span class="muted">· необязательно, распознаем через Whisper</span>
+                <input id="tts-voice-transcript" type="text" maxlength="500" placeholder="Оставь пустым для авто-распознавания">
+              </label>
+              <button type="submit" class="btn small" id="btn-tts-add-voice"><span data-icon="upload" data-size="15"></span>Сохранить образец голоса</button>
+            </form>
+            <div class="tts-voices-list" id="tts-voices-list"></div>
+          </div>
+
+          <form class="card audio-gen-form" id="tts-gen-form">
+            <div class="grid-2">
+              <label class="field">Голос<select id="tts-voice-select"></select></label>
+              <label class="field">Язык
+                <select id="tts-lang">
+                  <option value="Russian" selected>Русский</option>
+                  <option value="English">English</option>
+                  <option value="Auto">Авто</option>
+                </select>
+              </label>
+            </div>
+            <label class="field">Что сказать
+              <textarea id="tts-text" rows="4" required placeholder="Введи любой текст, который нужно озвучить выбранным голосом…"></textarea>
+            </label>
+            <button type="submit" class="btn primary block" id="btn-tts-gen"><span data-icon="mic" data-size="16"></span>Озвучить голосом</button>
+            <div class="progress-box hidden" id="tts-progress-box">
+              <div class="progress"><div id="tts-progress-bar"></div></div>
+              <p class="hint" id="tts-progress-text"></p>
+            </div>
+          </form>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>История озвучек</h2>
+              <span class="hint" id="tts-history-count"></span>
+            </div>
+            <div class="audio-history-list" id="tts-history-list"></div>
           </div>
         </div>
       </section>
