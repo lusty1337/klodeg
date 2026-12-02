@@ -21,7 +21,8 @@ let onUsage = () => {};
 
 const MAX_REF_PHOTOS = 5;
 const FAST_RATIOS = ["640x960", "768x768", "960x640", "576x960"];
-const SDCPP_FAST_RATIOS = ["896x1152", "960x960", "1152x896", "768x1280"];
+const SDCPP_FAST_RATIOS = ["1024x1280", "1024x1024", "1280x1024", "896x1408"];
+const SDCPP_DETAILED_RATIOS = ["1152x1536", "1280x1280", "1536x1152", "1024x1536"];
 const DETAILED_RATIOS = ["832x1216", "1024x1024", "1216x832", "768x1344"];
 const FAST_MAX_STEPS = 20;
 const FAST_MAX_SIDE = 960;
@@ -245,7 +246,9 @@ function syncImageModeUi({ preserveValues = false } = {}) {
   const isSdcpp = isSelectedSdcpp();
   upRow?.classList.toggle("hidden", !isSdcpp);
   renderLoraChips();
-  const presets = detailed ? DETAILED_RATIOS : (isSdcpp ? SDCPP_FAST_RATIOS : FAST_RATIOS);
+  const presets = isSdcpp
+    ? (detailed ? SDCPP_DETAILED_RATIOS : SDCPP_FAST_RATIOS)
+    : (detailed ? DETAILED_RATIOS : FAST_RATIOS);
   const btns = $$("#img-ratio button[data-size]");
   let activeIdx = btns.findIndex((b) => b.getAttribute("aria-pressed") === "true");
   if (activeIdx < 0) activeIdx = 0;
