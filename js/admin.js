@@ -1,6 +1,6 @@
 // режим "Админка": модель, доступ гостей, онлайн-статус, апелляции, живой инспектор чатов, пользователи и квоты
 import { api, fileUrl } from "./api.js";
-import { $, el, icon, toast, fmtTokens, fmtReset, fmtDateTime, fmtLastSeen, ask, renderMarkdown, lightbox, isMobile } from "./ui.js";
+import { $, el, icon, toast, fmtTokens, fmtReset, fmtDateTime, fmtLastSeen, ask, renderMarkdown, lightbox, isMobile, copyText } from "./ui.js";
 
 let me = null;
 let onLockChange = () => {};
@@ -15,6 +15,10 @@ let llmState = "offline";
 let llmProfile = "";
 let llmProfiles = [];
 let profileBusy = false;
+let tunnelBusy = false;
+let tunnelPollTimer = 0;
+let tunnelCurUrl = "";
+let tunnelActiveProvider = "";
 let lastUsersKey = "";
 let lastPendingKey = "";
 let userRefs = new Map();
@@ -52,6 +56,10 @@ export function initAdmin(opts) {
   $("#btn-add-user").addEventListener("click", addUser);
   $("#btn-llm-refresh").addEventListener("click", loadLlm);
   $("#btn-llm-bench")?.addEventListener("click", runLlmBench);
+  $("#btn-tunnel-refresh")?.addEventListener("click", () => loadTunnel(true));
+  $("#btn-tunnel-copy")?.addEventListener("click", () => {
+    if (tunnelCurUrl) copyText(tunnelCurUrl, "Адрес туннеля скопирован");
+  });
   $("#btn-admin-cancel-img")?.addEventListener("click", () => cancelActiveImageJob($("#btn-admin-cancel-img")));
   window.addEventListener("nh:status", (ev) => {
     renderAdminActiveImage(ev.detail?.active_image_job || null, Number(ev.detail?.image_queue_len || 0));
@@ -240,7 +248,10 @@ async function refreshAdminQuiet() {
   if (!me || adminBusy) return;
   adminBusy = true;
   try {
-    const users = await api("/api/admin/users");
+    const [users] = await Promise.all([
+      api("/api/admin/users"),
+      loadTunnel(false),
+    ]);
     renderPendingUsers(users);
     renderAppeals(users);
     syncUsers(users);
@@ -258,6 +269,7 @@ export async function loadAdmin(currentUser, aiLocked) {
   loadLlm().then((st) => {
     if (st === "loading") pollLlm();
   });
+  loadTunnel(false);
   loadContentFilter();
   loadStorageInfo(false);
   startAdminPoll();
@@ -273,6 +285,138 @@ export async function loadAdmin(currentUser, aiLocked) {
     window.dispatchEvent(new CustomEvent("nh:appeals-updated"));
   } catch (e) {
     toast(e.message, true);
+  }
+}
+
+const TUNNEL_STATE = {
+  connected: ["on", "Подключён"],
+  connecting: ["warn", "Подключаюсь…"],
+  reconnecting: ["warn", "Переподключение…"],
+  stopped: ["", "Не запущен"],
+};
+
+const TUNNEL_NAMES = {
+  pinggy: "Pinggy (SSH)",
+  "cloudflared:http2": "Cloudflare HTTP/2",
+  "cloudflared:quic": "Cloudflare QUIC",
+  "localhost.run": "localhost.run (SSH)",
+};
+
+async function loadTunnel(showErr = false) {
+  try {
+    const d = await api("/api/admin/tunnel");
+    renderTunnel(d);
+    return d;
+  } catch (e) {
+    if (showErr) toast(e.message, true);
+    return null;
+  }
+}
+
+function renderTunnel(d) {
+  if (!d) return;
+  const tag = $("#tunnel-state");
+  const meta = $("#tunnel-active-meta");
+  const errEl = $("#tunnel-error");
+  const urlRow = $("#tunnel-url-row");
+  const urlEl = $("#tunnel-url");
+  const box = $("#tunnel-providers");
+  if (!tag || !meta || !box) return;
+
+  const stKey = d.running ? (d.status || "connecting") : "stopped";
+  const [cls, stTxt] = TUNNEL_STATE[stKey] || TUNNEL_STATE.stopped;
+  tag.className = `status-tag ${cls}`;
+  tag.textContent = stTxt;
+
+  const activeId = d.provider || d.configured || "";
+  tunnelActiveProvider = activeId;
+  const activeName = TUNNEL_NAMES[activeId] || activeId || "не выбран";
+  const cfgName = TUNNEL_NAMES[d.configured] || d.configured || "";
+  const parts = [];
+  if (d.running) {
+    parts.push(`Сейчас: ${activeName}`);
+    if (d.configured && d.provider && d.provider !== d.configured) {
+      parts.push(`резерв вместо ${cfgName}`);
+    }
+    if (d.published) parts.push("Gist обновлён");
+    else if (d.url) parts.push("обновляю Gist…");
+  } else {
+    parts.push(`Выбран по умолчанию: ${cfgName || activeName}`);
+    parts.push("запусти run_public.bat для туннеля");
+  }
+  meta.textContent = parts.join(" · ");
+  if (errEl) errEl.textContent = d.error || "";
+
+  tunnelCurUrl = d.url || "";
+  if (urlRow && urlEl) {
+    urlRow.classList.toggle("hidden", !tunnelCurUrl);
+    urlEl.textContent = tunnelCurUrl;
+    urlEl.title = tunnelCurUrl;
+  }
+
+  const list = Array.isArray(d.providers) ? d.providers : [];
+  const key = list.map((p) => p.id).join("|");
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.replaceChildren(
+      ...list.map((p) =>
+        el("button", {
+          type: "button",
+          "data-id": p.id,
+          title: p.desc || p.label,
+          text: p.label,
+          onclick: () => switchTunnel(p.id, p.label),
+        })
+      )
+    );
+  }
+  const selectedId = d.running ? (d.provider || d.configured) : d.configured;
+  for (const b of box.children) {
+    b.setAttribute("aria-pressed", String(b.dataset.id === selectedId));
+    b.disabled = tunnelBusy;
+  }
+}
+
+function pollTunnelQuick() {
+  clearInterval(tunnelPollTimer);
+  let n = 0;
+  tunnelPollTimer = setInterval(async () => {
+    if ($(".view-admin").classList.contains("hidden") || ++n > 15) {
+      clearInterval(tunnelPollTimer);
+      tunnelPollTimer = 0;
+      return;
+    }
+    const d = await loadTunnel(false);
+    if (d && d.status === "connected" && d.url && d.published) {
+      clearInterval(tunnelPollTimer);
+      tunnelPollTimer = 0;
+    }
+  }, 2000);
+}
+
+async function switchTunnel(providerId, label) {
+  if (tunnelBusy) return;
+  if (providerId === tunnelActiveProvider) {
+    const ok = await ask({
+      title: `Переподключить ${label}?`,
+      text: "Туннель пересоздаст соединение и выдаст новый публичный адрес.",
+      ok: "Переподключить",
+    });
+    if (!ok) return;
+  }
+  tunnelBusy = true;
+  const box = $("#tunnel-providers");
+  if (box) for (const b of box.children) b.disabled = true;
+  try {
+    const d = await api("/api/admin/tunnel", { method: "POST", body: { provider: providerId } });
+    renderTunnel(d);
+    toast(d.running ? `Переключаю туннель на ${label}…` : `Сохранён канал ${label} (заработает при запуске run_public.bat)`);
+    if (d.running) pollTunnelQuick();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    tunnelBusy = false;
+    loadTunnel(false);
   }
 }
 

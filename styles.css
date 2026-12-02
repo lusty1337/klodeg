@@ -1214,6 +1214,12 @@ dialog.sheet.settings-sheet { width: min(760px, calc(100% - 32px)); }
 .llm-profile-label { font-size: 14px; font-weight: 500; color: var(--text-2); }
 .llm-profile-row .segmented { min-width: 190px; flex: 0 1 260px; }
 .llm-profile-row .segmented button:disabled { opacity: .55; cursor: default; }
+.tunnel-url-row { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: var(--r-m); background: var(--surface-2); border: 1px solid var(--border); }
+.tunnel-url-val { flex: 1; min-width: 0; font: 12.5px/1.4 var(--mono); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tunnel-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; }
+.tunnel-seg { flex: 1 1 320px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.tunnel-seg button:disabled { opacity: .55; cursor: default; }
+@media (max-width: 640px) { .tunnel-seg { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .llm-bench.is-busy .llm-bench-val { animation: soft-shimmer 1.2s ease-in-out infinite; }
 .log { margin: 0; padding: 12px 14px; max-height: 260px; overflow: auto; border-radius: var(--r-m); background: var(--code-bg); color: oklch(0.85 0.008 160); font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .users { display: grid; gap: 12px; }
