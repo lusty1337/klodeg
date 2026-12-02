@@ -290,9 +290,9 @@ export async function upload(file, path = "/api/upload") {
   return handle(res);
 }
 
-function isRemoteTunnel() {
+function isThrottledTunnel() {
   if (!currentBase) return false;
-  return !/^https?:\/\/(127\.0\.0\.1|localhost|192\.168\.|10\.)/i.test(currentBase);
+  return /(?:lhr\.life|localhost\.run)/i.test(currentBase);
 }
 
 function bytesToBase64(bytes) {
@@ -371,7 +371,7 @@ async function uploadChunked(file, onProgress, { signal } = {}) {
 
 /** Загрузка файла с честным прогрессом (0–100%), защитой от зависания на 99% и почанковой отправкой через туннель. */
 export async function uploadWithProgress(file, onProgress, path = "/api/upload", { signal } = {}) {
-  if (path === "/api/upload" && isRemoteTunnel() && file.size > 6 * 1024) {
+  if (path === "/api/upload" && isThrottledTunnel() && file.size > 6 * 1024) {
     try {
       return await uploadChunked(file, onProgress, { signal });
     } catch (err) {
