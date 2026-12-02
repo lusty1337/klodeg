@@ -21,10 +21,12 @@ let onUsage = () => {};
 
 const MAX_REF_PHOTOS = 5;
 const FAST_RATIOS = ["640x960", "768x768", "960x640", "576x960"];
+const SDCPP_FAST_RATIOS = ["896x1152", "960x960", "1152x896", "768x1280"];
 const DETAILED_RATIOS = ["832x1216", "1024x1024", "1216x832", "768x1344"];
 const FAST_MAX_STEPS = 20;
 const FAST_MAX_SIDE = 960;
 const FAST_MAX_PIXELS = 655360;
+let sourceRatioSelected = false;
 
 const STAGE_PCT = {
   prompting: 8,
@@ -32,6 +34,8 @@ const STAGE_PCT = {
   starting_forge: 26,
   loading_sd: 38,
   generating: 44,
+  decoding: 87,
+  upscaling: 94,
   unloading_sd: 92,
   reloading_llm: 95,
   closing_forge: 90,
@@ -54,11 +58,16 @@ export function initImage(opts) {
   });
   $("#img-model").addEventListener("change", () => {
     applyDefaults();
+    syncImageModeUi({ preserveValues: true });
     syncRefControls();
     syncFormHint();
     if (lastImageInfo) paintForgeBar(lastImageInfo);
   });
-  $("#img-detailed")?.addEventListener("change", () => syncImageModeUi({ preserveValues: false }));
+  $("#img-detailed")?.addEventListener("change", () => {
+    const up = $("#img-upscale");
+    if (up && isDetailedActive()) up.checked = true;
+    syncImageModeUi({ preserveValues: false });
+  });
   $("#btn-img-add-ref")?.addEventListener("click", () => $("#img-ref-file")?.click());
   $("#img-ref-file")?.addEventListener("change", async (e) => {
     const flist = [...(e.target.files || [])];
@@ -102,9 +111,23 @@ export function initImage(opts) {
       await uploadRefFiles(imgs);
     });
   }
-  for (const b of $$("#img-ratio button")) b.addEventListener("click", () => setSize(...b.dataset.size.split("x").map(Number)));
+  for (const b of $$("#img-ratio button")) {
+    b.addEventListener("click", () => {
+      if (b.dataset.ratio === "source") {
+        sourceRatioSelected = true;
+        if (!applySourceAspectSize()) {
+          toast("Прикрепи фото — формат автоматически подстроится под него");
+        }
+        syncRatio();
+      } else if (b.dataset.size) {
+        sourceRatioSelected = false;
+        setSize(...b.dataset.size.split("x").map(Number));
+      }
+    });
+  }
   for (const id of ["#img-width", "#img-height"]) $(id).addEventListener("change", () => {
-    if (!isDetailedActive()) {
+    sourceRatioSelected = false;
+    if (!isDetailedActive() && !isSelectedSdcpp()) {
       const [cw, ch] = clampFastSize(Number($("#img-width").value), Number($("#img-height").value));
       $("#img-width").value = cw;
       $("#img-height").value = ch;
@@ -188,6 +211,26 @@ function isDetailedActive() {
   return Boolean(canDetailedImage && $("#img-detailed")?.checked);
 }
 
+function isSelectedSdcpp() {
+  const ck = selectedCheckpoint();
+  return Boolean(ck?.engine === "sdcpp" || String($("#img-model")?.value || "").startsWith("sdcpp:"));
+}
+
+function applySourceAspectSize() {
+  const first = refPhotos.find((r) => !r.loading && r.natW > 0 && r.natH > 0);
+  if (!first) return false;
+  const detailed = isDetailedActive();
+  const targetArea = detailed ? (1024 * 1024) : (960 * 960);
+  const ratio = first.natW / first.natH;
+  const hi = detailed ? 1536 : 1280;
+  const h = Math.sqrt(targetArea / ratio);
+  const w = h * ratio;
+  $("#img-width").value = clamp64(Math.round(w), 512, hi);
+  $("#img-height").value = clamp64(Math.round(h), 512, hi);
+  syncRatio();
+  return true;
+}
+
 function syncImageModeUi({ preserveValues = false } = {}) {
   const row = $("#img-detailed-row");
   const cb = $("#img-detailed");
@@ -195,45 +238,52 @@ function syncImageModeUi({ preserveValues = false } = {}) {
   const fastHint = $("#img-fast-hint");
   const adLabel = $("#img-adetailer-label");
   const adCb = $("#img-adetailer");
+  const upRow = $("#img-upscale-row");
 
   row?.classList.toggle("hidden", !canDetailedImage);
   if (!canDetailedImage && cb) cb.checked = false;
 
   const detailed = isDetailedActive();
-  const presets = detailed ? DETAILED_RATIOS : FAST_RATIOS;
-  const btns = $$("#img-ratio button");
+  const isSdcpp = isSelectedSdcpp();
+  upRow?.classList.toggle("hidden", !isSdcpp);
+  const presets = detailed ? DETAILED_RATIOS : (isSdcpp ? SDCPP_FAST_RATIOS : FAST_RATIOS);
+  const btns = $$("#img-ratio button[data-size]");
   let activeIdx = btns.findIndex((b) => b.getAttribute("aria-pressed") === "true");
   if (activeIdx < 0) activeIdx = 0;
   btns.forEach((b, i) => {
     if (presets[i]) b.dataset.size = presets[i];
   });
 
-  $("#img-width").max = String(detailed ? 1536 : FAST_MAX_SIDE);
-  $("#img-height").max = String(detailed ? 1536 : FAST_MAX_SIDE);
+  $("#img-width").max = String(detailed || isSdcpp ? 1536 : FAST_MAX_SIDE);
+  $("#img-height").max = String(detailed || isSdcpp ? 1536 : FAST_MAX_SIDE);
   $("#img-steps").max = String(detailed ? 60 : FAST_MAX_STEPS);
 
   if (hint) {
     if (isAdmin) {
-      hint.textContent = detailed
-        ? "Детальный режим: высокое разрешение, до 60 шагов и ADetailer."
-        : "Быстрый режим: до 20 шагов, компактный размер, без второго прохода.";
+      hint.textContent = isSdcpp
+        ? (detailed ? "Детальный режим: повышенное разрешение + авто-апскейл 4x-UltraSharp." : "Стандартный режим: оптимальные быстрые шаги модели.")
+        : (detailed
+            ? "Детальный режим: высокое разрешение, до 60 шагов и ADetailer."
+            : "Быстрый режим: до 20 шагов, компактный размер, без второго прохода.");
     } else {
       hint.textContent = detailed
-        ? "Высокое разрешение и проработка мелких деталей (генерируется чуть дольше)."
-        : "Быстрый режим: компактный размер и быстрая генерация.";
+        ? "Высокое разрешение и повышение чёткости деталей (генерируется чуть дольше)."
+        : "Быстрый режим: оптимальный баланс скорости и чёткости.";
     }
   }
-  fastHint?.classList.toggle("hidden", detailed);
-  adLabel?.classList.toggle("hidden", !detailed);
-  if (!detailed && adCb) adCb.checked = false;
+  fastHint?.classList.toggle("hidden", detailed || isSdcpp);
+  adLabel?.classList.toggle("hidden", !detailed || isSdcpp);
+  if ((!detailed || isSdcpp) && adCb) adCb.checked = false;
 
-  if (!preserveValues) {
+  if (sourceRatioSelected && applySourceAspectSize()) {
+    // сохраняем соотношение исходника
+  } else if (!preserveValues) {
     const [pw, ph] = (presets[activeIdx] || presets[0]).split("x").map(Number);
     setSize(pw, ph);
-    const ck = checkpoints.find((c) => c.filename === $("#img-model").value);
+    const ck = selectedCheckpoint();
     const defSteps = ck?.defaults?.steps || 28;
-    $("#img-steps").value = detailed ? defSteps : FAST_MAX_STEPS;
-  } else if (!detailed) {
+    $("#img-steps").value = isSdcpp ? defSteps : (detailed ? defSteps : FAST_MAX_STEPS);
+  } else if (!detailed && !isSdcpp) {
     const [cw, ch] = clampFastSize(Number($("#img-width").value), Number($("#img-height").value));
     setSize(cw, ch);
     const curSteps = Number($("#img-steps").value) || FAST_MAX_STEPS;
@@ -298,7 +348,7 @@ async function prepareImageForUpload(file) {
     img.onload = () => {
       clearTimeout(timer);
       try {
-        const maxSide = 896;
+        const maxSide = 1280;
         let w = img.naturalWidth || img.width;
         let h = img.naturalHeight || img.height;
         if (!w || !h) return finish(fallback);
@@ -317,7 +367,7 @@ async function prepareImageForUpload(file) {
             finish(new File([blob], `${nameBase}.jpg`, { type: "image/jpeg" }));
           },
           "image/jpeg",
-          0.78
+          0.90
         );
       } catch {
         finish(fallback);
@@ -404,6 +454,14 @@ async function uploadRefFiles(flist) {
         item.loading = false;
         item.progress = 100;
         item.raw = null;
+        // читаем реальные пропорции исходного фото для формата «Как в исходнике»
+        const probeImg = new Image();
+        probeImg.onload = () => {
+          item.natW = probeImg.naturalWidth || 0;
+          item.natH = probeImg.naturalHeight || 0;
+          if (sourceRatioSelected) applySourceAspectSize();
+        };
+        probeImg.src = localUrl;
         renderRefPhotos();
       } catch (err) {
         const idx = refPhotos.indexOf(item);
@@ -510,7 +568,13 @@ function setSize(w, h) {
 
 function syncRatio() {
   const cur = `${$("#img-width").value}x${$("#img-height").value}`;
-  for (const b of $$("#img-ratio button")) b.setAttribute("aria-pressed", String(b.dataset.size === cur));
+  for (const b of $$("#img-ratio button")) {
+    if (b.dataset.ratio === "source") {
+      b.setAttribute("aria-pressed", String(sourceRatioSelected));
+    } else {
+      b.setAttribute("aria-pressed", String(!sourceRatioSelected && b.dataset.size === cur));
+    }
+  }
 }
 
 function paintForgeBar(info) {
@@ -675,15 +739,18 @@ function applyDefaults() {
   if (!ck?.defaults) return;
   const d = ck.defaults;
   const detailed = isDetailedActive();
-  if (detailed) {
+  const isSdcpp = ck.engine === "sdcpp";
+  if (sourceRatioSelected && applySourceAspectSize()) {
+    $("#img-steps").value = d.steps || (isSdcpp ? 8 : 28);
+  } else if (detailed || isSdcpp) {
     setSize(d.width || 1024, d.height || 1024);
-    $("#img-steps").value = d.steps || 28;
+    $("#img-steps").value = d.steps || (isSdcpp ? 8 : 28);
   } else {
     const [fw, fh] = clampFastSize(d.width || 768, d.height || 768);
     setSize(fw, fh);
     $("#img-steps").value = Math.min(FAST_MAX_STEPS, d.steps || FAST_MAX_STEPS);
   }
-  $("#img-cfg").value = d.cfg_scale || 6.5;
+  $("#img-cfg").value = d.cfg_scale ?? 6.5;
   setSelect("#img-sampler", d.sampler_name || "DPM++ 2M");
   setSelect("#img-scheduler", d.scheduler || "Karras");
 }
@@ -985,13 +1052,16 @@ async function start() {
   if (refPhotos.some((r) => r.loading)) return toast("Дождись завершения загрузки фото");
   const seedRaw = $("#img-seed").value.trim();
   const detailed = isDetailedActive();
-  let width = Number($("#img-width").value) || (detailed ? 1024 : 768);
-  let height = Number($("#img-height").value) || (detailed ? 1024 : 768);
+  const isSdcpp = isSelectedSdcpp();
+  if (sourceRatioSelected) applySourceAspectSize();
+  let width = Number($("#img-width").value) || (detailed || isSdcpp ? 1024 : 768);
+  let height = Number($("#img-height").value) || (detailed || isSdcpp ? 1024 : 768);
   let steps = Number($("#img-steps").value) || (detailed ? 28 : FAST_MAX_STEPS);
-  if (!detailed) {
+  if (!detailed && !isSdcpp) {
     [width, height] = clampFastSize(width, height);
     steps = Math.max(4, Math.min(FAST_MAX_STEPS, steps));
   }
+  const refIds = canAttachPhoto() ? refPhotos.filter((r) => r.id && !r.loading).map((r) => r.id) : [];
   const body = {
     request_text: text,
     model: $("#img-model").value,
@@ -1001,15 +1071,17 @@ async function start() {
     width,
     height,
     steps,
-    cfg_scale: Number($("#img-cfg").value) || 6.5,
+    cfg_scale: Number($("#img-cfg").value) || (isSdcpp ? 1.0 : 6.5),
     sampler_name: $("#img-sampler").value,
     scheduler: $("#img-scheduler").value,
     clip_skip: 2,
     seed: seedRaw === "" ? -1 : Number(seedRaw),
-    adetailer: detailed ? Boolean($("#img-adetailer").checked) : false,
-    ref_attachments: canAttachPhoto() ? refPhotos.filter((r) => r.id && !r.loading).map((r) => r.id) : [],
+    adetailer: detailed && !isSdcpp ? Boolean($("#img-adetailer").checked) : false,
+    ref_attachments: refIds,
     web_ref: Boolean($("#img-web-ref")?.checked),
     strength: Number($("#img-strength")?.value) || 0.65,
+    match_source_aspect: Boolean(sourceRatioSelected && refIds.length > 0),
+    upscale: Boolean(isSdcpp && ($("#img-upscale")?.checked || detailed)),
     client_job_id: genJobId(),
     incognito: isIncognito(),
   };

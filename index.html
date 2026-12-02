@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400..600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="styles.css?v=351304b3d6">
+  <link rel="stylesheet" href="styles.css?v=618e43af6f">
   <script>
     // тема и бренд до первой отрисовки, чтобы интерфейс не мигал
     try {
@@ -30,7 +30,7 @@
       document.documentElement.dataset.brand = brand;
     } catch {}
   </script>
-  <script src="config.js?v=351304b3d6"></script>
+  <script src="config.js?v=618e43af6f"></script>
   <script src="vendor/marked.min.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/katex/katex.min.js"></script>
@@ -421,11 +421,12 @@
               </div>
 
               <div class="field">Формат
-                <div class="segmented" id="img-ratio" role="radiogroup" aria-label="Формат">
+                <div class="segmented img-ratio-grid" id="img-ratio" role="radiogroup" aria-label="Формат">
                   <button type="button" data-size="640x960" aria-pressed="true"><i class="ratio r-portrait"></i>Портрет</button>
                   <button type="button" data-size="768x768"><i class="ratio r-square"></i>Квадрат</button>
                   <button type="button" data-size="960x640"><i class="ratio r-land"></i>Пейзаж</button>
                   <button type="button" data-size="576x960"><i class="ratio r-tall"></i>9:16</button>
+                  <button type="button" data-ratio="source" id="btn-ratio-source"><span data-icon="image" data-size="13"></span>Как в исходнике</button>
                 </div>
               </div>
 
@@ -437,22 +438,30 @@
                 <p class="hint" id="img-detailed-hint">Быстрый режим: компактный размер и быстрая генерация.</p>
               </div>
 
+              <div class="img-mode-row hidden" id="img-upscale-row">
+                <label class="switch">
+                  <input type="checkbox" id="img-upscale">
+                  <span></span>Апскейл (чёткость 2×)
+                </label>
+                <p class="hint" id="img-upscale-hint">Дополнительное повышение резкости и детализации через 4x-UltraSharp (+5 сек).</p>
+              </div>
+
               <details class="more" id="img-advanced-details" data-admin>
                 <summary>Тонкие настройки</summary>
                 <div class="more-body">
                   <p class="hint hidden" id="img-fast-hint">Быстрый режим: разрешение ограничено до 960 px, максимум 20 шагов, без апскейла и ADetailer.</p>
                   <div class="grid-2">
-                    <label class="field">Ширина<input id="img-width" type="number" inputmode="numeric" step="64" min="512" max="960" value="640"></label>
-                    <label class="field">Высота<input id="img-height" type="number" inputmode="numeric" step="64" min="512" max="960" value="960"></label>
-                    <label class="field">Шаги<input id="img-steps" type="number" inputmode="numeric" min="4" max="20" value="20"></label>
-                    <label class="field">CFG<input id="img-cfg" type="number" inputmode="decimal" step="0.5" min="1" max="15" value="6.5"></label>
+                    <label class="field">Ширина<input id="img-width" type="number" inputmode="numeric" step="64" min="512" max="1536" value="896"></label>
+                    <label class="field">Высота<input id="img-height" type="number" inputmode="numeric" step="64" min="512" max="1536" value="1152"></label>
+                    <label class="field">Шаги<input id="img-steps" type="number" inputmode="numeric" min="4" max="60" value="8"></label>
+                    <label class="field">CFG<input id="img-cfg" type="number" inputmode="decimal" step="0.5" min="1" max="15" value="1.0"></label>
                     <label class="field">Сэмплер
                       <select id="img-sampler">
-                        <option>DPM++ 2M</option><option>Euler a</option><option>DPM++ SDE</option><option>DPM++ 2M SDE</option>
+                        <option value="euler">Euler</option><option value="euler_a">Euler a</option><option value="DPM++ 2M">DPM++ 2M</option><option value="DPM++ SDE">DPM++ SDE</option><option value="DPM++ 2M SDE">DPM++ 2M SDE</option>
                       </select>
                     </label>
                     <label class="field">Scheduler
-                      <select id="img-scheduler"><option>Karras</option><option>Automatic</option><option>Exponential</option></select>
+                      <select id="img-scheduler"><option value="simple">Simple</option><option value="beta">Beta</option><option value="Karras">Karras</option><option value="Automatic">Automatic</option><option value="Exponential">Exponential</option></select>
                     </label>
                   </div>
                   <label class="field"><span>Seed <span class="muted">· пусто = случайный</span></span><input id="img-seed" type="number" inputmode="numeric" placeholder="-1"></label>
@@ -1231,7 +1240,7 @@
   </dialog>
 
   <div id="toasts" class="toasts" popover="manual" role="status" aria-live="polite"></div>
-  <script type="importmap">{"imports": {"./js/admin.js": "./js/admin.js?v=351304b3d6", "./js/agents.js": "./js/agents.js?v=351304b3d6", "./js/api.js": "./js/api.js?v=351304b3d6", "./js/chat.js": "./js/chat.js?v=351304b3d6", "./js/image.js": "./js/image.js?v=351304b3d6", "./js/main.js": "./js/main.js?v=351304b3d6", "./js/music.js": "./js/music.js?v=351304b3d6", "./js/stems.js": "./js/stems.js?v=351304b3d6", "./js/ui.js": "./js/ui.js?v=351304b3d6", "./js/voice.js": "./js/voice.js?v=351304b3d6", "./js/voice_clone.js": "./js/voice_clone.js?v=351304b3d6", "./js/yolo.js": "./js/yolo.js?v=351304b3d6"}}</script>
-  <script type="module" src="js/main.js?v=351304b3d6"></script>
+  <script type="importmap">{"imports": {"./js/admin.js": "./js/admin.js?v=618e43af6f", "./js/agents.js": "./js/agents.js?v=618e43af6f", "./js/api.js": "./js/api.js?v=618e43af6f", "./js/chat.js": "./js/chat.js?v=618e43af6f", "./js/image.js": "./js/image.js?v=618e43af6f", "./js/main.js": "./js/main.js?v=618e43af6f", "./js/music.js": "./js/music.js?v=618e43af6f", "./js/stems.js": "./js/stems.js?v=618e43af6f", "./js/ui.js": "./js/ui.js?v=618e43af6f", "./js/voice.js": "./js/voice.js?v=618e43af6f", "./js/voice_clone.js": "./js/voice_clone.js?v=618e43af6f", "./js/yolo.js": "./js/yolo.js?v=618e43af6f"}}</script>
+  <script type="module" src="js/main.js?v=618e43af6f"></script>
 </body>
 </html>
