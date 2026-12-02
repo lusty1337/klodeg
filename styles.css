@@ -2016,6 +2016,17 @@ html[data-incognito="1"] .incognito-side-ico { color: #9b82ff; }
   .incognito-banner { padding: 8px 12px; font-size: 12.5px; gap: 8px; }
 }
 
+.hero-dl-wrap { gap: 10px; }
+.hero-dl-bar {
+  width: min(220px, 75%); height: 6px; border-radius: 999px;
+  background: var(--surface-3); overflow: hidden;
+}
+.hero-dl-fill {
+  height: 100%; width: 4%; border-radius: 999px;
+  background: var(--accent); transition: width 140ms ease;
+}
+.hero-dl-meta { font-size: 12px; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+
 /* iPhone увеличивает страницу при фокусе на поле со шрифтом мельче 16px. */
 @media (max-width: 900px), (pointer: coarse) {
   input, select, textarea { font-size: 16px !important; }

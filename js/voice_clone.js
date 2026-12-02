@@ -228,7 +228,7 @@ async function startSynth() {
         incogRec._blobUrl = await fetchIncognitoBlobUrl(incogRec.asset_url);
         ST.history = [incogRec, ...ST.history.filter((x) => x.id !== incogRec.id)];
         renderHistory();
-        toast("Озвучка готова (инкогнито — на сервере уже удалена)");
+        toast("Озвучка готова");
       } catch (err) {
         toast(err.message || "Не удалось получить аудио", true);
       }

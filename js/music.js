@@ -170,7 +170,7 @@ async function startGenerate() {
         incogRec._blobUrl = await fetchIncognitoBlobUrl(incogRec.asset_url);
         ST.history = [incogRec, ...ST.history.filter((x) => x.id !== incogRec.id)];
         renderHistory();
-        toast("Трек готов (инкогнито — на сервере уже удалён)");
+        toast("Трек сгенерирован");
       } catch (err) {
         toast(err.message || "Не удалось получить аудио", true);
       }

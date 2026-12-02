@@ -244,10 +244,10 @@ async function startSeparate(file) {
         }
       }
       ST.history = [incogRec, ...ST.history.filter((x) => x.id !== incogRec.id)];
-      setProgress(true, 100, "Готово (инкогнито — на сервере уже удалено)");
+      setProgress(true, 100, "Готово! Архив собран.");
       renderResult(incogRec);
       renderHistory();
-      toast(`Готово (инкогнито): ${incogRec.bpm} BPM · ${incogRec.key_short}`);
+      toast(`Готово: ${incogRec.bpm} BPM · ${incogRec.key_short}`);
       window.dispatchEvent(new CustomEvent("nh:refresh-status"));
     }
   } catch (e) {

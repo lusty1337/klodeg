@@ -93,11 +93,74 @@ export function revokeIncognitoBlobs() {
   _incognitoBlobs.clear();
 }
 
-export async function fetchIncognitoBlobUrl(assetPath) {
-  const res = await fetchWithRetry(assetPath, { headers: headers(), cache: "no-store" }, { retryNetwork: false });
-  if (!res.ok) throw new ApiError(res.status, "Файл инкогнито уже удалён");
-  const blob = await res.blob();
-  return trackIncognitoBlob(URL.createObjectURL(blob));
+async function readBlobWithProgress(res, onProgress, stallMs = 20000) {
+  const total = Number(res.headers.get("content-length") || 0);
+  const ct = res.headers.get("content-type") || "application/octet-stream";
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const blob = await res.blob();
+    onProgress?.({ pct: 100, loaded: blob.size, total: blob.size });
+    return blob;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  onProgress?.({ pct: total ? 2 : 0, loaded: 0, total });
+  try {
+    for (;;) {
+      let timer;
+      const readRes = await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Таймаут загрузки файла")), stallMs);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      if (readRes.done) break;
+      const chunk = readRes.value;
+      if (chunk && chunk.byteLength) {
+        chunks.push(chunk);
+        loaded += chunk.byteLength;
+        const pct = total > 0 ? Math.min(99, Math.round((loaded * 100) / total)) : 0;
+        onProgress?.({ pct, loaded, total });
+      }
+    }
+  } catch (err) {
+    try { reader.cancel(); } catch {}
+    throw err;
+  }
+  onProgress?.({ pct: 100, loaded, total: total || loaded });
+  return new Blob(chunks, { type: ct });
+}
+
+export async function fetchIncognitoBlobUrl(assetPath, onProgress = null) {
+  const backoffs = [400, 1200];
+  let lastErr = null;
+  for (let attempt = 0; attempt <= backoffs.length; attempt++) {
+    const ctrl = new AbortController();
+    const headTimer = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      const res = await fetchWithRetry(
+        assetPath,
+        { headers: headers(), cache: "no-store", signal: ctrl.signal },
+        { retryNetwork: true }
+      );
+      clearTimeout(headTimer);
+      if (!res.ok) throw new ApiError(res.status, "Файл инкогнито уже недоступен");
+      const blob = await readBlobWithProgress(res, onProgress, 20000);
+      if (!blob.size) throw new Error("Пустой ответ сервера");
+      // Сразу удаляем буфер из ОЗУ сервера после успешного получения всех байт
+      fetch(currentBase + assetPath, { method: "DELETE", headers: headers(), keepalive: true }).catch(() => {});
+      return trackIncognitoBlob(URL.createObjectURL(blob));
+    } catch (err) {
+      clearTimeout(headTimer);
+      lastErr = err.name === "AbortError" ? new Error("Таймаут загрузки файла") : err;
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) break;
+      if (attempt < backoffs.length) {
+        onProgress?.({ pct: 0, loaded: 0, total: 0 });
+        await sleep(backoffs[attempt]);
+      }
+    }
+  }
+  throw normalizeNetworkError(lastErr || new Error("Не удалось загрузить файл"));
 }
 
 export class ApiError extends Error {
@@ -397,25 +460,32 @@ export async function uploadWithProgress(file, onProgress, path = "/api/upload",
 
 const blobCache = new Map();
 const blobPending = new Map();
-export async function fileUrl(id, query = "") {
+export async function fileUrl(id, query = "", onProgress = null) {
   const key = query ? `${id}${query}` : id;
-  if (blobCache.has(key)) return blobCache.get(key);
+  if (blobCache.has(key)) {
+    onProgress?.({ pct: 100, loaded: 0, total: 0 });
+    return blobCache.get(key);
+  }
   if (blobPending.has(key)) return blobPending.get(key);
   const task = (async () => {
     // дедуплицируем параллельные запросы и повторяем при обрыве чтения тела через туннель
     const backoffs = [350, 900, 1800];
     let lastErr = null;
     for (let attempt = 0; attempt <= backoffs.length; attempt++) {
+      const ctrl = new AbortController();
+      const headTimer = setTimeout(() => ctrl.abort(), 20000);
       try {
-        const res = await fetchWithRetry(`/api/files/${id}${query}`, { headers: headers() }, { retryNetwork: true });
+        const res = await fetchWithRetry(`/api/files/${id}${query}`, { headers: headers(), signal: ctrl.signal }, { retryNetwork: true });
+        clearTimeout(headTimer);
         if (!res.ok) throw new ApiError(res.status, "Файл недоступен");
-        const blob = await res.blob();
+        const blob = onProgress ? await readBlobWithProgress(res, onProgress, 20000) : await res.blob();
         if (!blob.size) throw new Error("Пустой ответ сервера");
         const url = URL.createObjectURL(blob);
         blobCache.set(key, url);
         return url;
       } catch (err) {
-        lastErr = err;
+        clearTimeout(headTimer);
+        lastErr = err.name === "AbortError" ? new Error("Таймаут загрузки файла") : err;
         if (err.status && err.status >= 400 && err.status < 500) break;
         if (attempt < backoffs.length) {
           await sleep(backoffs[attempt]);

@@ -816,13 +816,22 @@ async function runImageFlow({ kind, startRequest }) {
       case "progress": {
         if (ev.engine) activeEngine = ev.engine;
         if (ev.model_name) activeModelName = ev.model_name;
-        const p = Math.max(0, Math.min(100, ev.progress || 0));
-        setProgress(44 + Math.round(p * 0.46));
-        const engineLabel = activeEngine === "sdcpp" ? (activeModelName || "sd.cpp") : "Forge";
-        const label = isAdmin
-          ? `${engineLabel} рисует: ${p}%${ev.eta ? ` · осталось ~${Math.round(ev.eta)} с` : ""}`
-          : (p > 0 ? `Рисую: ${p}%` : "Рисую…");
-        setBusy(true, label, activeKind);
+        const p = Math.max(0, Math.min(99, ev.progress || 0));
+        if (ev.overall) {
+          setProgress(p);
+          const engineLabel = activeEngine === "sdcpp" ? (activeModelName || "sd.cpp") : "Forge";
+          const label = isAdmin
+            ? (ev.label || `${engineLabel} рисует: ${p}%${ev.eta ? ` · ~${Math.round(ev.eta)} с` : ""}`)
+            : (p >= 87 ? `Финальная обработка: ${p}%` : (p > 0 ? `Рисую: ${p}%` : "Рисую…"));
+          setBusy(true, label, activeKind);
+        } else {
+          setProgress(44 + Math.round(p * 0.46));
+          const engineLabel = activeEngine === "sdcpp" ? (activeModelName || "sd.cpp") : "Forge";
+          const label = isAdmin
+            ? `${engineLabel} рисует: ${p}%${ev.eta ? ` · осталось ~${Math.round(ev.eta)} с` : ""}`
+            : (p > 0 ? `Рисую: ${p}%` : "Рисую…");
+          setBusy(true, label, activeKind);
+        }
         break;
       }
       case "done":
@@ -844,7 +853,6 @@ async function runImageFlow({ kind, startRequest }) {
               renderRefPhotos();
             }
             showHero(ev.record);
-            toast("Картинка готова (инкогнито — на сервере уже удалена)");
           } else {
             gallery = [ev.record, ...gallery.filter((x) => x.id !== ev.record.id)];
             showHero(ev.record);
@@ -1060,20 +1068,38 @@ async function showHero(rec) {
   currentHeroRec = rec;
   const box = $("#img-hero");
   const seq = ++heroSeq;
+  const dlFill = el("div", { class: "hero-dl-fill" });
+  const dlMeta = el("span", { class: "hero-dl-meta", text: "0%" });
   box.replaceChildren(
-    el("div", { class: "placeholder" }, icon("image", 30), el("p", { text: "Загружаю картинку…" }))
+    el(
+      "div",
+      { class: "placeholder hero-dl-wrap" },
+      icon("image", 30),
+      el("p", { text: "Загружаю картинку…" }),
+      el("div", { class: "hero-dl-bar" }, dlFill),
+      dlMeta
+    )
   );
+  const onDlProgress = ({ pct, loaded, total }) => {
+    if (seq !== heroSeq) return;
+    if (pct > 0) dlFill.style.width = `${Math.min(100, pct)}%`;
+    if (total > 0) {
+      dlMeta.textContent = `${Math.min(100, pct)}% · ${Math.round(loaded / 1024)} / ${Math.round(total / 1024)} КБ`;
+    } else if (loaded > 0) {
+      dlMeta.textContent = `${Math.round(loaded / 1024)} КБ`;
+    }
+  };
   let u;
   try {
     if (rec.incognito) {
       if (!rec._blobUrl && rec.asset_url) {
-        rec._blobUrl = await fetchIncognitoBlobUrl(rec.asset_url);
+        rec._blobUrl = await fetchIncognitoBlobUrl(rec.asset_url, onDlProgress);
       }
       u = rec._blobUrl;
-      if (!u) throw new Error("Изображение инкогнито уже удалено");
+      if (!u) throw new Error("Изображение уже недоступно");
     } else {
-      // лёгкий preview (~140 КБ JPEG) мгновенно грузится даже через мобильный туннель
-      u = await fileUrl(rec.id, "?preview=1");
+      // выдаём исходную сгенерированную картинку без урезания и пересжатия
+      u = await fileUrl(rec.id, "", onDlProgress);
     }
   } catch (e) {
     if (seq !== heroSeq) return;
@@ -1082,14 +1108,14 @@ async function showHero(rec) {
         "div",
         { class: "placeholder" },
         icon("image", 30),
-        el("p", { text: rec.incognito ? "Изображение инкогнито уже удалено" : "Не удалось загрузить картинку" }),
-        rec.incognito ? null : el("button", { class: "btn small primary", type: "button", onclick: () => showHero(rec) }, icon("refresh", 14), "Повторить")
+        el("p", { text: "Не удалось загрузить картинку" }),
+        el("button", { class: "btn small primary", type: "button", onclick: () => showHero(rec) }, icon("refresh", 14), "Повторить")
       )
     );
     return;
   }
   if (seq !== heroSeq) return;
-  const dlName = `image_${rec.seed || rec.id}.jpg`;
+  const dlName = `image_${rec.seed || rec.id}.png`;
   const modelName = rec.model_label || (rec.model || "").replace(/\.safetensors$/, "");
   const metaBase = isAdmin
     ? `${modelName} · ${rec.width}×${rec.height} · ${rec.steps} шагов · CFG ${rec.cfg_scale} · seed ${rec.seed}`
