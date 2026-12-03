@@ -21,8 +21,10 @@ let onUsage = () => {};
 
 const MAX_REF_PHOTOS = 5;
 const FAST_RATIOS = ["640x960", "768x768", "960x640", "576x960"];
-const SDCPP_FAST_RATIOS = ["1024x1280", "1024x1024", "1280x1024", "896x1408"];
-const SDCPP_DETAILED_RATIOS = ["1152x1536", "1280x1280", "1536x1152", "1024x1536"];
+const ZIMAGE_FAST_RATIOS = ["1024x1280", "1024x1024", "1280x1024", "896x1408"];
+const ZIMAGE_DETAILED_RATIOS = ["1152x1536", "1280x1280", "1536x1152", "1024x1536"];
+const QWEN_FAST_RATIOS = ["768x1024", "896x896", "1024x768", "704x1152"];
+const QWEN_DETAILED_RATIOS = ["896x1152", "1024x1024", "1152x896", "832x1280"];
 const DETAILED_RATIOS = ["832x1216", "1024x1024", "1216x832", "768x1344"];
 const FAST_MAX_STEPS = 20;
 const FAST_MAX_SIDE = 960;
@@ -215,17 +217,25 @@ function isSelectedSdcpp() {
   return Boolean(ck?.engine === "sdcpp" || String($("#img-model")?.value || "").startsWith("sdcpp:"));
 }
 
+function isSelectedQwenEdit() {
+  const ck = selectedCheckpoint();
+  return Boolean(ck?.supports_ref_edit || String($("#img-model")?.value || "") === "sdcpp:qwen_image_edit");
+}
+
 function applySourceAspectSize() {
   const first = refPhotos.find((r) => !r.loading && r.natW > 0 && r.natH > 0);
   if (!first) return false;
   const detailed = isDetailedActive();
-  const targetArea = detailed ? (1024 * 1024) : (960 * 960);
+  const isQwen = isSelectedQwenEdit();
+  const targetArea = isQwen
+    ? (detailed ? (1024 * 1024) : (864 * 864))
+    : (detailed ? (1344 * 1344) : (1152 * 1152));
   const ratio = first.natW / first.natH;
-  const hi = detailed ? 1536 : 1280;
+  const hi = isQwen ? (detailed ? 1280 : 1024) : (detailed ? 1536 : 1408);
   const h = Math.sqrt(targetArea / ratio);
   const w = h * ratio;
-  $("#img-width").value = clamp64(Math.round(w), 512, hi);
-  $("#img-height").value = clamp64(Math.round(h), 512, hi);
+  $("#img-width").value = clamp64(Math.round(w), 576, hi);
+  $("#img-height").value = clamp64(Math.round(h), 576, hi);
   syncRatio();
   return true;
 }
@@ -244,11 +254,14 @@ function syncImageModeUi({ preserveValues = false } = {}) {
 
   const detailed = isDetailedActive();
   const isSdcpp = isSelectedSdcpp();
+  const isQwen = isSelectedQwenEdit();
   upRow?.classList.toggle("hidden", !isSdcpp);
   renderLoraChips();
-  const presets = isSdcpp
-    ? (detailed ? SDCPP_DETAILED_RATIOS : SDCPP_FAST_RATIOS)
-    : (detailed ? DETAILED_RATIOS : FAST_RATIOS);
+  const presets = isQwen
+    ? (detailed ? QWEN_DETAILED_RATIOS : QWEN_FAST_RATIOS)
+    : isSdcpp
+      ? (detailed ? ZIMAGE_DETAILED_RATIOS : ZIMAGE_FAST_RATIOS)
+      : (detailed ? DETAILED_RATIOS : FAST_RATIOS);
   const btns = $$("#img-ratio button[data-size]");
   let activeIdx = btns.findIndex((b) => b.getAttribute("aria-pressed") === "true");
   if (activeIdx < 0) activeIdx = 0;
@@ -535,8 +548,9 @@ function renderRefPhotos() {
     list.replaceChildren();
     return;
   }
+  const canMask = isSelectedQwenEdit();
   list.replaceChildren(
-    ...refPhotos.map((rf) => {
+    ...refPhotos.map((rf, idx) => {
       const delBtn = el(
         "button",
         {
@@ -565,19 +579,219 @@ function renderRefPhotos() {
           delBtn
         );
       }
-      return el(
-        "div",
-        { class: "img-ref-thumb" },
+      const children = [
         el("img", {
           src: rf.url,
           alt: rf.name,
           title: rf.name,
           onclick: () => lightbox(rf.fullUrl || rf.url, { alt: rf.name }),
         }),
-        delBtn
-      );
+      ];
+      if (canMask && idx === 0 && rf.maskPreviewUrl) {
+        children.push(el("img", { src: rf.maskPreviewUrl, class: "img-ref-mask-ov", alt: "" }));
+      }
+      if (canMask && idx === 0) {
+        const hasM = Boolean(rf.maskDataUrl);
+        children.push(
+          el("button", {
+            type: "button",
+            class: `img-ref-mask-btn${hasM ? " has-mask" : ""}`,
+            title: hasM ? "Изменить или убрать маску области" : "Выделить кистью только зону правки (остальное останется оригиналом)",
+            text: hasM ? "Маска ✓" : "Маска",
+            onclick: (e) => {
+              e.stopPropagation();
+              openMaskEditor(rf);
+            },
+          })
+        );
+      }
+      children.push(delBtn);
+      return el("div", { class: "img-ref-thumb" }, ...children);
     })
   );
+}
+
+// ---------------- Редактор маски (Inpaint-кисть) ----------------
+let maskBound = false;
+let maskTargetRef = null;
+let maskTool = "brush";
+let maskHistory = [];
+let maskDrawing = false;
+let maskLastPt = null;
+
+function initMaskEditorOnce() {
+  if (maskBound) return;
+  maskBound = true;
+  const dlg = $("#mask-editor-dialog");
+  const draw = $("#mask-draw-canvas");
+  if (!dlg || !draw) return;
+  const ctx = draw.getContext("2d", { willReadFrequently: true });
+
+  const setTool = (t) => {
+    maskTool = t;
+    $("#mask-tool-brush")?.setAttribute("aria-pressed", String(t === "brush"));
+    $("#mask-tool-erase")?.setAttribute("aria-pressed", String(t === "erase"));
+  };
+  $("#mask-tool-brush")?.addEventListener("click", () => setTool("brush"));
+  $("#mask-tool-erase")?.addEventListener("click", () => setTool("erase"));
+
+  const pushSnap = () => {
+    try {
+      maskHistory.push(ctx.getImageData(0, 0, draw.width, draw.height));
+      if (maskHistory.length > 16) maskHistory.shift();
+    } catch {}
+  };
+
+  $("#mask-undo")?.addEventListener("click", () => {
+    const prev = maskHistory.pop();
+    if (prev) ctx.putImageData(prev, 0, 0);
+  });
+
+  $("#mask-clear")?.addEventListener("click", () => {
+    pushSnap();
+    ctx.clearRect(0, 0, draw.width, draw.height);
+  });
+
+  $("#mask-invert")?.addEventListener("click", () => {
+    pushSnap();
+    const imgd = ctx.getImageData(0, 0, draw.width, draw.height);
+    const d = imgd.data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] > 20) {
+        d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0;
+      } else {
+        d[i] = 224; d[i + 1] = 86; d[i + 2] = 68; d[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(imgd, 0, 0);
+  });
+
+  const ptFromEvent = (e) => {
+    const rect = draw.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * draw.width,
+      y: ((e.clientY - rect.top) / Math.max(1, rect.height)) * draw.height,
+      scale: draw.width / Math.max(1, rect.width),
+    };
+  };
+
+  const strokeTo = (p1, p2) => {
+    const brushPx = Number($("#mask-brush-size")?.value || 48) * p2.scale;
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = Math.max(6, brushPx);
+    if (maskTool === "erase") {
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.strokeStyle = "rgba(0,0,0,1)";
+    } else {
+      ctx.globalCompositeOperation = "source-over";
+      ctx.strokeStyle = "rgb(224, 86, 68)";
+    }
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  draw.addEventListener("pointerdown", (e) => {
+    if (e.button && e.button !== 0) return;
+    e.preventDefault();
+    draw.setPointerCapture?.(e.pointerId);
+    pushSnap();
+    maskDrawing = true;
+    const pt = ptFromEvent(e);
+    maskLastPt = pt;
+    strokeTo(pt, { x: pt.x + 0.1, y: pt.y + 0.1, scale: pt.scale });
+  });
+  draw.addEventListener("pointermove", (e) => {
+    if (!maskDrawing || !maskLastPt) return;
+    e.preventDefault();
+    const pt = ptFromEvent(e);
+    strokeTo(maskLastPt, pt);
+    maskLastPt = pt;
+  });
+  const endDraw = () => {
+    maskDrawing = false;
+    maskLastPt = null;
+  };
+  draw.addEventListener("pointerup", endDraw);
+  draw.addEventListener("pointercancel", endDraw);
+
+  const closeDlg = () => dlg.close();
+  $("#mask-close")?.addEventListener("click", closeDlg);
+  $("#mask-cancel")?.addEventListener("click", closeDlg);
+
+  $("#mask-apply")?.addEventListener("click", () => {
+    if (!maskTargetRef) return closeDlg();
+    // проверяем, есть ли хоть один закрашенный пиксель, и экспортируем чистую Ч/Б маску (белый = править)
+    const imgd = ctx.getImageData(0, 0, draw.width, draw.height);
+    const d = imgd.data;
+    let painted = 0;
+    const outCanvas = document.createElement("canvas");
+    outCanvas.width = draw.width;
+    outCanvas.height = draw.height;
+    const octx = outCanvas.getContext("2d");
+    const outImg = octx.createImageData(draw.width, draw.height);
+    const od = outImg.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const on = d[i + 3] > 20;
+      if (on) painted++;
+      const v = on ? 255 : 0;
+      od[i] = v; od[i + 1] = v; od[i + 2] = v; od[i + 3] = 255;
+    }
+    if (painted < 16) {
+      maskTargetRef.maskDataUrl = "";
+      maskTargetRef.maskPreviewUrl = "";
+      toast("Маска очищена — будет редактироваться всё фото");
+    } else {
+      octx.putImageData(outImg, 0, 0);
+      maskTargetRef.maskDataUrl = outCanvas.toDataURL("image/png");
+      maskTargetRef.maskPreviewUrl = draw.toDataURL("image/png");
+      // при маске автоматически включаем «Как в исходнике», чтобы пиксели совпали 1-в-1
+      sourceRatioSelected = true;
+      applySourceAspectSize();
+      toast("Маска применена — всё вне выделения останется оригиналом");
+    }
+    renderRefPhotos();
+    closeDlg();
+  });
+}
+
+function openMaskEditor(rf) {
+  initMaskEditorOnce();
+  const dlg = $("#mask-editor-dialog");
+  const bg = $("#mask-bg-canvas");
+  const draw = $("#mask-draw-canvas");
+  if (!dlg || !bg || !draw) return;
+  maskTargetRef = rf;
+  maskHistory = [];
+  maskTool = "brush";
+  $("#mask-tool-brush")?.setAttribute("aria-pressed", "true");
+  $("#mask-tool-erase")?.setAttribute("aria-pressed", "false");
+
+  const img = new Image();
+  img.onload = () => {
+    const maxS = 960;
+    const scale = Math.min(1, maxS / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const cw = Math.max(64, Math.round((img.naturalWidth || 512) * scale));
+    const ch = Math.max(64, Math.round((img.naturalHeight || 512) * scale));
+    bg.width = cw; bg.height = ch;
+    draw.width = cw; draw.height = ch;
+    const bctx = bg.getContext("2d");
+    const dctx = draw.getContext("2d", { willReadFrequently: true });
+    bctx.clearRect(0, 0, cw, ch);
+    bctx.drawImage(img, 0, 0, cw, ch);
+    dctx.clearRect(0, 0, cw, ch);
+    if (rf.maskPreviewUrl) {
+      const prev = new Image();
+      prev.onload = () => dctx.drawImage(prev, 0, 0, cw, ch);
+      prev.src = rf.maskPreviewUrl;
+    }
+    if (!dlg.open) dlg.showModal();
+  };
+  img.src = rf.fullUrl || rf.url;
 }
 
 function syncRefControls() {
@@ -1106,6 +1320,8 @@ async function start() {
     steps = Math.max(4, Math.min(FAST_MAX_STEPS, steps));
   }
   const refIds = canAttachPhoto() ? refPhotos.filter((r) => r.id && !r.loading).map((r) => r.id) : [];
+  const firstReadyRef = canAttachPhoto() ? refPhotos.find((r) => r.id && !r.loading) : null;
+  const maskDataUrl = (isSelectedQwenEdit() && firstReadyRef?.maskDataUrl) ? firstReadyRef.maskDataUrl : "";
   const body = {
     request_text: text,
     model: $("#img-model").value,
@@ -1124,9 +1340,10 @@ async function start() {
     ref_attachments: refIds,
     web_ref: Boolean($("#img-web-ref")?.checked),
     strength: Number($("#img-strength")?.value) || 0.65,
-    match_source_aspect: Boolean(sourceRatioSelected && refIds.length > 0),
+    match_source_aspect: Boolean((sourceRatioSelected || maskDataUrl) && refIds.length > 0),
     upscale: Boolean(isSdcpp && $("#img-upscale")?.checked),
     loras: isSdcpp ? [...selectedLoras] : [],
+    mask_data_url: maskDataUrl,
     client_job_id: genJobId(),
     incognito: isIncognito(),
   };

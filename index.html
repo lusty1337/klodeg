@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400..600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="styles.css?v=cb1833ebc6">
+  <link rel="stylesheet" href="styles.css?v=45f167bb00">
   <script>
     // тема и бренд до первой отрисовки, чтобы интерфейс не мигал
     try {
@@ -30,7 +30,7 @@
       document.documentElement.dataset.brand = brand;
     } catch {}
   </script>
-  <script src="config.js?v=cb1833ebc6"></script>
+  <script src="config.js?v=45f167bb00"></script>
   <script src="vendor/marked.min.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/katex/katex.min.js"></script>
@@ -1254,6 +1254,45 @@
     </div>
   </dialog>
 
+  <!-- Редактор маски (Inpaint) для точечного редактирования фото -->
+  <dialog id="mask-editor-dialog" class="sheet mask-sheet">
+    <div class="mask-editor-wrap">
+      <div class="sheet-grip" aria-hidden="true"></div>
+      <div class="sheet-head">
+        <div>
+          <h2>Область редактирования</h2>
+          <p class="hint">Закрась кистью то, что нужно изменить — всё остальное останется 1-в-1 оригиналом.</p>
+        </div>
+        <button class="icon-btn" type="button" id="mask-close" aria-label="Закрыть"><span data-icon="close"></span></button>
+      </div>
+      <div class="mask-toolbar">
+        <div class="segmented mask-mode-seg" role="group" aria-label="Инструмент">
+          <button type="button" id="mask-tool-brush" aria-pressed="true">Кисть</button>
+          <button type="button" id="mask-tool-erase" aria-pressed="false">Ластик</button>
+        </div>
+        <label class="mask-size-wrap">
+          <span>Размер</span>
+          <input type="range" id="mask-brush-size" min="12" max="140" value="48">
+        </label>
+        <div class="mask-tool-actions">
+          <button type="button" class="btn ghost small" id="mask-undo" title="Отменить штрих">Отменить</button>
+          <button type="button" class="btn ghost small" id="mask-invert" title="Поменять выделенную и защищённую области">Инвертировать</button>
+          <button type="button" class="btn ghost small" id="mask-clear">Очистить</button>
+        </div>
+      </div>
+      <div class="mask-stage" id="mask-stage">
+        <div class="mask-canvas-box" id="mask-canvas-box">
+          <canvas id="mask-bg-canvas"></canvas>
+          <canvas id="mask-draw-canvas"></canvas>
+        </div>
+      </div>
+      <div class="sheet-foot mask-foot">
+        <button type="button" class="btn ghost" id="mask-cancel">Отмена</button>
+        <button type="button" class="btn primary" id="mask-apply">Применить маску</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Универсальный диалог: подтверждение / ввод -->
   <dialog id="ask-dialog" class="sheet small-sheet">
     <form method="dialog" id="ask-form">
@@ -1271,7 +1310,7 @@
   </dialog>
 
   <div id="toasts" class="toasts" popover="manual" role="status" aria-live="polite"></div>
-  <script type="importmap">{"imports": {"./js/admin.js": "./js/admin.js?v=cb1833ebc6", "./js/agents.js": "./js/agents.js?v=cb1833ebc6", "./js/api.js": "./js/api.js?v=cb1833ebc6", "./js/chat.js": "./js/chat.js?v=cb1833ebc6", "./js/image.js": "./js/image.js?v=cb1833ebc6", "./js/main.js": "./js/main.js?v=cb1833ebc6", "./js/music.js": "./js/music.js?v=cb1833ebc6", "./js/stems.js": "./js/stems.js?v=cb1833ebc6", "./js/ui.js": "./js/ui.js?v=cb1833ebc6", "./js/voice.js": "./js/voice.js?v=cb1833ebc6", "./js/voice_clone.js": "./js/voice_clone.js?v=cb1833ebc6", "./js/yolo.js": "./js/yolo.js?v=cb1833ebc6"}}</script>
-  <script type="module" src="js/main.js?v=cb1833ebc6"></script>
+  <script type="importmap">{"imports": {"./js/admin.js": "./js/admin.js?v=45f167bb00", "./js/agents.js": "./js/agents.js?v=45f167bb00", "./js/api.js": "./js/api.js?v=45f167bb00", "./js/chat.js": "./js/chat.js?v=45f167bb00", "./js/image.js": "./js/image.js?v=45f167bb00", "./js/main.js": "./js/main.js?v=45f167bb00", "./js/music.js": "./js/music.js?v=45f167bb00", "./js/stems.js": "./js/stems.js?v=45f167bb00", "./js/ui.js": "./js/ui.js?v=45f167bb00", "./js/voice.js": "./js/voice.js?v=45f167bb00", "./js/voice_clone.js": "./js/voice_clone.js?v=45f167bb00", "./js/yolo.js": "./js/yolo.js?v=45f167bb00"}}</script>
+  <script type="module" src="js/main.js?v=45f167bb00"></script>
 </body>
 </html>
